@@ -6,6 +6,10 @@ from recognition.face_matcher import MatchResult
 from tracking.identity_verifier import IdentityVerifier, VerificationState
 
 
+NATURAL_REGEN_DELAY_SEC = 5.0     # Starts self-healing 5s after last damage
+NATURAL_REGEN_INTERVAL_SEC = 2.0  # Restores +1 HP (half-heart) every 2s until 20 HP
+
+
 
 
 def compute_iou(box1: np.ndarray, box2: np.ndarray) -> float:
@@ -70,6 +74,7 @@ class FaceTrack:
         self.max_health: int = 20
         self.health: int = 20
         self.last_damage_time: float = 0.0
+        self.last_regen_time: float = 0.0
         self.zero_hp_since: float = 0.0
 
     def take_damage(self, amount: int) -> tuple[int, bool]:
@@ -80,6 +85,7 @@ class FaceTrack:
         now = time.monotonic()
         self.health = max(0, self.health - dmg)
         self.last_damage_time = now
+        self.last_regen_time = now
         just_died = self.health == 0
         if just_died:
             self.zero_hp_since = now
@@ -90,10 +96,22 @@ class FaceTrack:
         self.health = self.max_health
         self.zero_hp_since = 0.0
         self.last_damage_time = 0.0
+        self.last_regen_time = 0.0
 
     def tick_health(self, now: Optional[float] = None) -> None:
-        # Death persists until user clicks Respawn on DeathScreen
-        return
+        """Natural Minecraft regeneration: heals +1 HP every 2s after 5s out of combat (dead stays dead)."""
+        if self.health <= 0 or self.health >= self.max_health:
+            return
+        t = time.monotonic() if now is None else float(now)
+        if self.last_damage_time <= 0.0:
+            self.last_damage_time = t
+            self.last_regen_time = t
+            return
+        if (t - self.last_damage_time) < NATURAL_REGEN_DELAY_SEC:
+            return
+        if (t - self.last_regen_time) >= NATURAL_REGEN_INTERVAL_SEC:
+            self.health = min(self.max_health, self.health + 1)
+            self.last_regen_time = t
 
     @property
     def is_dead(self) -> bool:

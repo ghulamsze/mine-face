@@ -42,6 +42,7 @@ from utils.font_manager import FontManager
 from utils.perf import measure_stage, tick_frame
 from utils.sound_manager import SoundManager
 from utils.photobooth_filters import apply_photobooth_filter
+from utils.photobooth_composer import render_live_framed_camera, map_tags_to_live_frame
 from ui.nametag import MinecraftNametag
 
 
@@ -104,6 +105,10 @@ class ApplicationController:
         self._cached_display_frame_id = -1
         self._cached_display_lut_key = -1
         self.photobooth_filter = "none"
+        self.live_layout_key = "off"
+        self.live_frame_theme = "white"
+        self.live_border_key = "creeper"
+        self._live_layout_suspended = False
         self._filter_seq = 0
 
         # Antrean Advancement Toast (thread-safe, dikonsumsi main UI thread)
@@ -664,6 +669,26 @@ class ApplicationController:
     def get_photobooth_filter(self) -> str:
         return self.photobooth_filter
 
+    def set_live_layout(self, layout_key: str, frame_theme: str = "white", border_key: str = "creeper") -> Tuple[str, str, str]:
+        lk = str(layout_key or "off").strip().lower()
+        ft = str(frame_theme or "white").strip().lower()
+        bk = str(border_key or "none").strip().lower()
+        if (lk, ft, bk) != (self.live_layout_key, self.live_frame_theme, self.live_border_key):
+            self.live_layout_key = lk
+            self.live_frame_theme = ft
+            self.live_border_key = bk
+            self._filter_seq = (self._filter_seq + 1) & 0xFFF
+        return (self.live_layout_key, self.live_frame_theme, self.live_border_key)
+
+    def get_live_layout(self) -> Tuple[str, str, str]:
+        return (self.live_layout_key, self.live_frame_theme, self.live_border_key)
+
+    def set_live_layout_suspended(self, suspended: bool) -> None:
+        val = bool(suspended)
+        if val != self._live_layout_suspended:
+            self._live_layout_suspended = val
+            self._filter_seq = (self._filter_seq + 1) & 0xFFF
+
     def get_latest_capture_frame(self):
         """Returns latest camera frame (with brightness, active photobooth filter, & optional nametag)."""
         if self.camera is None:
@@ -703,6 +728,17 @@ class ApplicationController:
     def set_auto_present(self, enabled: bool) -> bool:
         self.auto_present_enabled = bool(enabled)
         self.settings_store.update(auto_present=self.auto_present_enabled)
+        if self.auto_present_enabled:
+            # Immediately mark any currently verified living players present (no cooldown wait!)
+            verified = []
+            with self._tracker_lock:
+                for t in self.tracker.get_living_tracks():
+                    if t.verifier.state == VerificationState.VERIFIED and t.verifier.verified_player_id:
+                        verified.append((t.verifier.verified_player_id, t.name))
+            for pid, pname in verified:
+                res = self.attendance.mark_present_auto(pid)
+                if res.get("recorded"):
+                    self._enqueue_attendance_toast(pname or pid, res)
         return self.auto_present_enabled
 
     def get_settings_state(self) -> dict:
@@ -903,12 +939,41 @@ class ApplicationController:
         if self.photobooth_filter and self.photobooth_filter != "none":
             face_boxes = [t["bbox"] for t in nametags if t.get("bbox") is not None]
             display_out = apply_photobooth_filter(frame, self.photobooth_filter, face_boxes)
-            # Ensure VideoView repaints when filter or face box changes
+            self._filter_seq = (self._filter_seq + 1) & 0xFFF
+            display_frame_id = (display_frame_id << 12) | self._filter_seq
+
+        out_nametags = nametags
+        if self.live_layout_key and self.live_layout_key != "off" and not self._live_layout_suspended:
+            tile_src = display_out
+            if self.show_nametags and nametags:
+                if tile_src is frame:
+                    tile_src = frame.copy()
+                for tag in nametags:
+                    if not tag.get("hidden_label") and tag.get("bbox") is not None:
+                        tile_src = self.nametag.draw(
+                            tile_src,
+                            TrackedFace(tag["bbox"]),
+                            tag["name"],
+                            tag["nim"],
+                        )
+            display_out = render_live_framed_camera(
+                tile_src,
+                self.live_layout_key,
+                self.live_frame_theme,
+                self.live_border_key,
+            )
+            out_nametags = map_tags_to_live_frame(
+                tile_src.shape,
+                nametags,
+                self.live_layout_key,
+                self.live_frame_theme,
+                self.live_border_key,
+            )
             self._filter_seq = (self._filter_seq + 1) & 0xFFF
             display_frame_id = (display_frame_id << 12) | self._filter_seq
 
         tick_frame()
-        return display_frame_id, display_out, nametags
+        return display_frame_id, display_out, out_nametags
 
     def process_frame(self):
         _, frame, nametags = self.process_frame_fast()

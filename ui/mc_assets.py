@@ -39,6 +39,17 @@ def get_mc_font(size=10, bold=False) -> QFont:
     return font
 
 
+def get_mc_lowercase_font(size=9, bold=True) -> QFont:
+    """Returns a crisp monospace font with a genuine smaller lowercase 's' (never looks like '5')."""
+    key = ("lower", int(size), bool(bold))
+    if key in _FONT_CACHE:
+        return _FONT_CACHE[key]
+    font = QFont("Consolas", int(size))
+    font.setBold(bold)
+    _FONT_CACHE[key] = font
+    return font
+
+
 def get_mc_font_metrics(size=10, bold=False) -> QFontMetrics:
     """Mengembalikan QFontMetrics dari cache untuk kalkulasi ukuran teks berkecepatan tinggi."""
     key = (int(size), bool(bold))

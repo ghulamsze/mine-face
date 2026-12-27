@@ -23,7 +23,6 @@ PHOTOBOOTH_FILTERS: Tuple[Tuple[str, str], ...] = (
     ("diamond_helmet", "Diamond Helmet"),
     ("netherite_helmet", "Netherite Helmet"),
     ("golden_helmet", "Golden Helmet"),
-    ("steve_head", "Steve Classic"),
     ("enderman_eyes", "Ender Aura"),
     ("creeper_mask", "Creeper Hood"),
     ("axolotl_cute", "Axolotl Frills"),
@@ -42,6 +41,7 @@ PHOTOBOOTH_FILTERS: Tuple[Tuple[str, str], ...] = (
 _SPRITE_CACHE: Dict[str, np.ndarray] = {}
 _LUT_CACHE: Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
 _VIGNETTE_CACHE: Dict[Tuple[int, int, int], np.ndarray] = {}
+_BEE_SMOOTH_POS: Dict[int, Tuple[float, float]] = {}
 
 
 def _hex_to_bgr(h: str) -> Tuple[int, int, int]:
@@ -84,6 +84,136 @@ def _load_vanilla_helmet_bgra(material: str) -> np.ndarray:
     return np.zeros((1, 1, 4), dtype=np.uint8)
 
 
+def _load_vanilla_bee_3d_bgra(wing_phase: float = 0.0) -> np.ndarray:
+    """Renders an authentic 3/4 isometric Minecraft Bee directly from official vanilla bee.png pixels.
+
+    Uses a FIXED canvas frame across all wing_phase values (-1.0..+1.0) so the body NEVER jumps vertically
+    when the wings flap!
+    """
+    path = ASSETS_DIR / "textures" / "entity" / "bee.png"
+    if not path.exists():
+        return np.zeros((1, 1, 4), dtype=np.uint8)
+    tex = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+    if tex is None or tex.ndim != 3 or tex.shape[2] != 4 or tex.shape[0] < 32 or tex.shape[1] < 32:
+        return np.zeros((1, 1, 4), dtype=np.uint8)
+
+    # Official vanilla Minecraft Bee entity UV slices:
+    front = tex[10:17, 10:17].copy()    # 7x7 iconic Bee face with cyan eyes
+    side = tex[10:17, 17:27].copy()     # 7x10 yellow/black striped side
+    top = tex[0:10, 10:17].copy()       # 10x7 yellow/black striped top
+    wing_l = tex[24:30, 15:22].copy()   # 6x7 official vanilla wing
+    wing_r = tex[18:24, 8:15].copy()    # 6x7 official vanilla wing
+
+    # Fixed 64x72 transparent canvas (never cropped per-frame -> zero body bounce!)
+    s = 4
+    canvas = np.zeros((64, 72, 4), dtype=np.uint8)
+    fx0, fy0 = 12, 26  # Front face top-left anchor (7*4 = 28x28)
+
+    def _paint_quad(src_rgba: np.ndarray, dst_pts: np.ndarray, shade: float = 1.0):
+        sh, sw = src_rgba.shape[:2]
+        src_pts = np.array([[0, 0], [sw, 0], [sw, sh], [0, sh]], dtype=np.float32)
+        M = cv2.getPerspectiveTransform(src_pts, dst_pts.astype(np.float32))
+        warped = cv2.warpPerspective(
+            src_rgba,
+            M,
+            (canvas.shape[1], canvas.shape[0]),
+            flags=cv2.INTER_NEAREST,
+            borderMode=cv2.BORDER_CONSTANT,
+            borderValue=(0, 0, 0, 0),
+        )
+        mask = warped[:, :, 3] > 20
+        if not np.any(mask):
+            return
+        if shade < 0.99:
+            rgb = np.clip(warped[:, :, :3].astype(np.float32) * shade, 0, 255).astype(np.uint8)
+            warped[:, :, :3] = rgb
+        a = (warped[:, :, 3:4].astype(np.float32) / 255.0)
+        dst_a = (canvas[:, :, 3:4].astype(np.float32) / 255.0)
+        out_rgb = warped[:, :, :3].astype(np.float32) * a + canvas[:, :, :3].astype(np.float32) * (1.0 - a)
+        out_a = np.clip(a + dst_a * (1.0 - a), 0.0, 1.0)
+        canvas[mask, :3] = np.clip(out_rgb[mask], 0, 255).astype(np.uint8)
+        canvas[mask, 3] = np.clip(out_a[mask, 0] * 255.0, 0, 255).astype(np.uint8)
+
+    fw_px, fh_px = 7 * s, 7 * s
+    dx, dy = 22, -10
+
+    # Smooth wing offset from continuous wing_phase in [-1.0, +1.0]
+    w_dy = int(round(-6.0 + wing_phase * 4.5))
+    w2_dy = int(round(-1.0 + wing_phase * 5.0))
+
+    # 1. Back wing (behind top body)
+    _paint_quad(
+        wing_r,
+        np.array([
+            [fx0 + 18, fy0 - 16 + w_dy],
+            [fx0 + 40, fy0 - 20 + w_dy],
+            [fx0 + 36, fy0 - 4],
+            [fx0 + 14, fy0 - 2],
+        ]),
+        shade=0.92,
+    )
+
+    # 2. Tiny vanilla dangling legs beneath body
+    leg_col = (46, 34, 48, 255)
+    for lx, ly in ((fx0 + 14, fy0 + fh_px - 1), (fx0 + 26, fy0 + fh_px - 5), (fx0 + 36, fy0 + fh_px - 9)):
+        canvas[ly:ly + 6, lx:lx + 3] = leg_col
+
+    # 3. Top striped face
+    _paint_quad(
+        top,
+        np.array([
+            [fx0 + dx, fy0 + dy],
+            [fx0 + fw_px + dx, fy0 + dy],
+            [fx0 + fw_px, fy0],
+            [fx0, fy0],
+        ]),
+        shade=1.0,
+    )
+
+    # 4. Right striped side face
+    _paint_quad(
+        side,
+        np.array([
+            [fx0 + fw_px, fy0],
+            [fx0 + fw_px + dx, fy0 + dy],
+            [fx0 + fw_px + dx, fy0 + fh_px + dy],
+            [fx0 + fw_px, fy0 + fh_px],
+        ]),
+        shade=0.84,
+    )
+
+    # 5. Front iconic vanilla Bee face
+    _paint_quad(
+        front,
+        np.array([
+            [fx0, fy0],
+            [fx0 + fw_px, fy0],
+            [fx0 + fw_px, fy0 + fh_px],
+            [fx0, fy0 + fh_px],
+        ]),
+        shade=1.0,
+    )
+
+    # 6. Official vanilla dark feelers/antennae sticking out front of face
+    canvas[fy0 + 4:fy0 + 8, fx0 - 8:fx0] = leg_col
+    canvas[fy0 + 8:fy0 + 12, fx0 + 6:fx0 + 10] = leg_col
+    canvas[fy0 + 4:fy0 + 8, fx0 + 2:fx0 + 10] = leg_col
+
+    # 7. Front flapping vanilla wing
+    _paint_quad(
+        wing_l,
+        np.array([
+            [fx0 + 16, fy0 - 8 + w2_dy],
+            [fx0 + 46, fy0 - 12 + w2_dy],
+            [fx0 + 42, fy0 + 2 + max(0, w2_dy // 2)],
+            [fx0 + 18, fy0 + 2],
+        ]),
+        shade=1.0,
+    )
+
+    return np.ascontiguousarray(canvas)
+
+
 def _get_sprite(name: str) -> np.ndarray:
     spr = _SPRITE_CACHE.get(name)
     if spr is not None:
@@ -120,44 +250,6 @@ def _get_sprite(name: str) -> np.ndarray:
         )
     elif name == "pig_ear_r":
         spr = np.ascontiguousarray(_get_sprite("pig_ear_l")[:, ::-1, :])
-    elif name == "steve_hair":
-        spr = _build_sprite_rgba(
-            (
-                "..dddddddddddd..",
-                ".dLLhhhhhhhhhhd.",
-                "dLhHHhhhhhhhhhhd",
-                "dhhhhhhhhhhhhhhd",
-                "dhhddhhhhhhddhhd",
-                "dhhd........dhhd",
-                "dhhd........dhhd",
-                ".dd..........dd.",
-            ),
-            {"d": "#26160A", "h": "#3C2412", "H": "#51331C", "L": "#634126"},
-        )
-    elif name == "steve_goatee":
-        spr = _build_sprite_rgba(
-            (
-                "d..d",
-                "d..d",
-                "dhhd",
-                ".dd.",
-            ),
-            {"d": "#4A2E1A", "h": "#6D4428"},
-        )
-    elif name == "steve_collar":
-        spr = _build_sprite_rgba(
-            (
-                ".tttttt..........tttttt.",
-                "tLLcccctt......ttccccddt",
-                "tLccccccct....tccccccddt",
-                "tcccccccccctttcccccccddt",
-                "tcccccccccddddcccccccddt",
-                ".tttccccccccccccccccddd.",
-                "....tccccccccccccccddt..",
-                ".....tddddddddddddddt...",
-            ),
-            {"t": "#006978", "d": "#008B9A", "c": "#00B4C6", "L": "#38D7E6"},
-        )
     elif name == "creeper_hood":
         spr = _build_sprite_rgba(
             (
@@ -212,18 +304,10 @@ def _get_sprite(name: str) -> np.ndarray:
                 "L": "#76D275",
             },
         )
-    elif name == "mini_bee":
-        spr = _build_sprite_rgba(
-            (
-                "..WW..WW..",
-                ".WwwWWwwW.",
-                ".KKYYYYKK.",
-                "KYYKKYYKKY",
-                "KCYKKYYKKY",
-                ".KKYYYYKK.",
-            ),
-            {"W": "#E3F2FD", "w": "#FFFFFF", "K": "#2B2118", "Y": "#FFD54F", "C": "#4FC3F7"},
-        )
+    elif name.startswith("vanilla_bee_"):
+        idx = int(name.rsplit("_", 1)[-1])
+        phases = (-1.0, -0.5, 0.0, 0.5, 1.0, 0.5, 0.0, -0.5)
+        spr = _load_vanilla_bee_3d_bgra(wing_phase=phases[idx % len(phases)])
     elif name == "ender_crown":
         spr = _build_sprite_rgba(
             (
@@ -439,16 +523,14 @@ def _apply_vanilla_helmet(
     frame: np.ndarray,
     bboxes: Sequence[Sequence[float]],
     sprite_key: str,
-    spark_bgr: Tuple[int, int, int],
     has_cheek_guards: bool = False,
 ) -> None:
-    """Renders official vanilla Minecraft helmet texture ONLY (no chestplate)."""
+    """Renders pure official vanilla Minecraft helmet texture ONLY (no chestplate, no shiny stars)."""
     helmet = _get_sprite(sprite_key)
     if helmet.shape[0] <= 1 or helmet.shape[1] <= 1:
         return
     sh, sw = helmet.shape[:2]
     aspect = float(sh) / float(sw)
-    t = time.monotonic()
 
     for box in bboxes:
         x1, y1, x2, y2 = [float(v) for v in box[:4]]
@@ -461,38 +543,6 @@ def _apply_vanilla_helmet(
         # Align visor opening cleanly right over eye-line (~38% down face)
         hy0 = int(y1 - hh * (0.34 if has_cheek_guards else 0.52))
         _blit_bgra(frame, helmet, hx0, hy0, hw, hh)
-
-        # Subtle enchanted armor sparkle glints on helmet corners
-        arm = max(4, int(bw * 0.075))
-        for i, (ox, oy, spd) in enumerate(((-0.46, -0.34, 2.1), (0.48, -0.22, 2.6))):
-            pulse = 0.5 + 0.5 * math.sin(t * spd + i * 1.8)
-            if pulse > 0.35:
-                sx = int(cx + ox * bw)
-                sy = int(y1 + oy * bh)
-                _draw_sparkle_star(frame, sx, sy, max(3, int(arm * pulse)), spark_bgr, strength=0.80 * pulse)
-
-
-def _apply_steve_classic(frame: np.ndarray, bboxes: Sequence[Sequence[float]]) -> None:
-    hair = _get_sprite("steve_hair")
-    goatee = _get_sprite("steve_goatee")
-    collar = _get_sprite("steve_collar")
-
-    for box in bboxes:
-        x1, y1, x2, y2 = [float(v) for v in box[:4]]
-        bw, bh = max(24.0, x2 - x1), max(24.0, y2 - y1)
-        cx = (x1 + x2) * 0.5
-
-        cw = int(bw * 2.25)
-        ch = int(bh * 0.78)
-        _blit_bgra(frame, collar, int(cx - cw * 0.5), int(y2 + bh * 0.16), cw, ch)
-
-        hw = int(bw * 1.24)
-        hh = int(bh * 0.62)
-        _blit_bgra(frame, hair, int(cx - hw * 0.5), int(y1 - hh * 0.48), hw, hh)
-
-        gw = int(bw * 0.38)
-        gh = int(bh * 0.20)
-        _blit_bgra(frame, goatee, int(cx - gw * 0.5), int(y2 - gh * 0.88), gw, gh, opacity=0.88)
 
 
 def _apply_ender_aura(frame: np.ndarray, bboxes: Sequence[Sequence[float]]) -> None:
@@ -569,10 +619,10 @@ def _apply_creeper_hood(frame: np.ndarray, bboxes: Sequence[Sequence[float]]) ->
 def _apply_axolotl_cute(frame: np.ndarray, bboxes: Sequence[Sequence[float]]) -> None:
     _apply_lut_bgr(
         frame,
-        "axolotl_pastel",
-        lambda x: np.clip(x * 0.98 + 0.03, 0.0, 1.0),
-        lambda x: np.clip(x * 0.96 + 0.02, 0.0, 1.0),
-        lambda x: np.clip(x * 1.02 + 0.04, 0.0, 1.0),
+        "axolotl_pastel_soft",
+        lambda x: np.clip(x * 0.99 + 0.012, 0.0, 1.0),
+        lambda x: np.clip(x * 0.99 + 0.008, 0.0, 1.0),
+        lambda x: np.clip(x * 1.01 + 0.014, 0.0, 1.0),
     )
     gill_l = _get_sprite("axolotl_gill_l")
     gill_r = _get_sprite("axolotl_gill_r")
@@ -583,8 +633,8 @@ def _apply_axolotl_cute(frame: np.ndarray, bboxes: Sequence[Sequence[float]]) ->
         bw, bh = max(24.0, x2 - x1), max(24.0, y2 - y1)
         cx = (x1 + x2) * 0.5
 
-        # Natural Instagram-style ultra-feathered horizontal blush fade (zero round borders!)
-        _draw_ig_fade_blush(frame, x1, y1, bw, bh, bgr=(168, 125, 250), strength=0.25)
+        # Subtle low-opacity IG-style feathered blush fade (natural, never overly pink)
+        _draw_ig_fade_blush(frame, x1, y1, bw, bh, bgr=(172, 146, 240), strength=0.12)
 
         gw = int(bw * 0.42)
         gh = int(bh * 0.58)
@@ -610,10 +660,12 @@ def _apply_bee_flower(frame: np.ndarray, bboxes: Sequence[Sequence[float]]) -> N
         lambda x: np.clip(x * 1.05 + 0.025, 0.0, 1.0),
     )
     crown = _get_sprite("flower_crown")
-    bee = _get_sprite("mini_bee")
     t = time.monotonic()
+    # Smooth 8-phase sinusoidal wing-flutter on a fixed canvas (zero body jump!)
+    wing_idx = int((t * 16.0) % 8)
+    bee = _get_sprite(f"vanilla_bee_{wing_idx}")
 
-    for box in bboxes:
+    for idx, box in enumerate(bboxes):
         x1, y1, x2, y2 = [float(v) for v in box[:4]]
         bw, bh = max(24.0, x2 - x1), max(24.0, y2 - y1)
         cx = (x1 + x2) * 0.5
@@ -622,14 +674,20 @@ def _apply_bee_flower(frame: np.ndarray, bboxes: Sequence[Sequence[float]]) -> N
         ch = int(bh * 0.28)
         _blit_bgra(frame, crown, int(cx - cw * 0.5), int(y1 - ch * 0.58), cw, ch)
 
-        bw_spr = int(bw * 0.34)
-        bh_spr = int(bw_spr * 0.60)
-        bx = int(x2 + bw * 0.10 + math.cos(t * 2.8) * bw * 0.07)
-        by = int(y1 - bh * 0.10 + math.sin(t * 4.5) * bh * 0.07)
-        _blit_bgra(frame, bee, bx, by, bw_spr, bh_spr)
-
-        _draw_sparkle_star(frame, int(x1 - bw * 0.22), int(y1 + bh * 0.15), max(4, int(bw * 0.06)), (120, 235, 255), 0.8)
-        _draw_sparkle_star(frame, bx - 8, by + bh_spr + 4, max(3, int(bw * 0.045)), (100, 225, 255), 0.75)
+        if bee.shape[0] > 1 and bee.shape[1] > 1:
+            bw_spr = int(bw * 0.58)
+            bh_spr = max(16, int(round(bw_spr * (bee.shape[0] / float(bee.shape[1])))))
+            # Smooth figure-8 hover with EMA position damping (no jitter, no shiny stars)
+            target_x = x2 + bw * 0.02 + math.sin(t * 1.8) * bw * 0.075
+            target_y = y1 - bh * 0.26 + math.sin(t * 3.6) * bh * 0.055
+            prev = _BEE_SMOOTH_POS.get(idx)
+            if prev is None:
+                sx, sy = target_x, target_y
+            else:
+                sx = prev[0] + (target_x - prev[0]) * 0.22
+                sy = prev[1] + (target_y - prev[1]) * 0.22
+            _BEE_SMOOTH_POS[idx] = (sx, sy)
+            _blit_bgra(frame, bee, int(round(sx)), int(round(sy)), bw_spr, bh_spr)
 
 
 # ============================================================
@@ -789,13 +847,11 @@ def apply_photobooth_filter(
     if filter_key == "pig_face":
         _apply_pig_face(out, boxes)
     elif filter_key in ("diamond_helmet", "diamond_armor"):
-        _apply_vanilla_helmet(out, boxes, "vanilla_diamond_helmet", (255, 235, 160), has_cheek_guards=False)
+        _apply_vanilla_helmet(out, boxes, "vanilla_diamond_helmet", has_cheek_guards=False)
     elif filter_key in ("netherite_helmet", "netherite_armor"):
-        _apply_vanilla_helmet(out, boxes, "vanilla_netherite_helmet", (165, 155, 255), has_cheek_guards=True)
+        _apply_vanilla_helmet(out, boxes, "vanilla_netherite_helmet", has_cheek_guards=True)
     elif filter_key == "golden_helmet":
-        _apply_vanilla_helmet(out, boxes, "vanilla_gold_helmet", (105, 225, 255), has_cheek_guards=False)
-    elif filter_key == "steve_head":
-        _apply_steve_classic(out, boxes)
+        _apply_vanilla_helmet(out, boxes, "vanilla_gold_helmet", has_cheek_guards=False)
     elif filter_key == "enderman_eyes":
         _apply_ender_aura(out, boxes)
     elif filter_key == "creeper_mask":

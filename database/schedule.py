@@ -130,17 +130,15 @@ def get_active_session(now: Optional[datetime] = None) -> ScheduleSession:
 
 
 def get_default_session_for_date(target_date: date, now: Optional[datetime] = None) -> ScheduleSession:
-    """Selects the default session to display in the Dashboard for a given date."""
-    sessions = get_sessions_for_date(target_date)
+    """Selects the default session to display in the Dashboard for a given date.
+
+    For today, always matches get_active_session(now) so Auto Present records
+    appear immediately in the default view (class during class hours, General otherwise).
+    """
     dt = now or datetime.now()
     if target_date == dt.date():
-        active = get_active_session(dt)
-        if active.session_id != GENERAL_SESSION.session_id:
-            return active
-        now_min = dt.hour * 60 + dt.minute
-        for s in sessions:
-            if s.end and _to_minutes(s.end) >= now_min:
-                return s
+        return get_active_session(dt)
+    sessions = get_sessions_for_date(target_date)
     return sessions[0]
 
 

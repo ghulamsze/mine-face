@@ -12,7 +12,10 @@ from PySide6.QtCore import Qt, Signal, QRect, QTimer, QSize
 from config import ASSETS_DIR
 from ui.components.minecraft_button import MinecraftButton
 from ui.components.overlay_base import BaseOverlayScreen
-from ui.mc_assets import MCAssets, get_mc_font, draw_mc_text, make_color_swatch_icon, make_timer_icon
+from ui.mc_assets import (
+    MCAssets, get_mc_font, get_mc_lowercase_font, draw_mc_text,
+    make_color_swatch_icon, make_timer_icon,
+)
 from utils.sound_manager import SoundManager
 from utils.photobooth_composer import (
     PHOTOBOOTH_LAYOUTS,
@@ -39,6 +42,9 @@ _COMBO_STYLE = """
     }
     QComboBox:hover {
         border: 2px solid #A8A8A8;
+    }
+    QComboBox:focus {
+        border: 2px solid #FFFF55;
     }
     QComboBox::drop-down {
         border: none;
@@ -153,11 +159,6 @@ def make_filter_icon(filter_key: str, size: int = 14) -> QIcon:
         _draw_mob_sprite_qt(p, "creeper", 1, 1, size - 2)
         p.setPen(QPen(QColor("#1B4D1E"), 1))
         p.drawRect(0, 0, size - 1, size - 1)
-    elif filter_key == "steve_head":
-        p.fillRect(0, 0, size, size, QColor("#00B4C6"))
-        _draw_mob_sprite_qt(p, "steve", 1, 1, size - 2)
-        p.setPen(QPen(QColor("#38D7E6"), 1))
-        p.drawRect(0, 0, size - 1, size - 1)
     elif filter_key == "enderman_eyes":
         p.fillRect(0, 0, size, size, QColor("#14101A"))
         p.fillRect(3, 5, 8, 5, QColor("#241933"))
@@ -178,6 +179,17 @@ def make_filter_icon(filter_key: str, size: int = 14) -> QIcon:
         p.setPen(QPen(QColor("#D94C8F"), 1))
         p.drawRect(0, 0, size - 1, size - 1)
     elif filter_key == "bee_flower":
+        bee_tex_path = ASSETS_DIR / "textures" / "entity" / "bee.png"
+        if bee_tex_path.exists():
+            raw = QPixmap(str(bee_tex_path))
+            if not raw.isNull():
+                # Official vanilla 7x7 Minecraft Bee front face at (10, 10, 7, 7)
+                face_pm = raw.copy(10, 10, 7, 7)
+                p.drawPixmap(QRect(1, 1, size - 2, size - 2), face_pm)
+                p.setPen(QPen(QColor("#D08E48"), 1))
+                p.drawRect(0, 0, size - 1, size - 1)
+                p.end()
+                return QIcon(pm)
         p.fillRect(0, 0, size, size, QColor("#FFF8E1"))
         _draw_mob_sprite_qt(p, "bee", 1, 1, size - 2)
         p.setPen(QPen(QColor("#FBC02D"), 1))
@@ -396,6 +408,42 @@ class _PhotoboothLayoutPreview(QWidget):
         painter.end()
 
 
+def _draw_mc_seconds_text(
+    painter: QPainter,
+    num_str: str,
+    x: int,
+    y_center: int,
+    num_pt: int,
+    color: QColor,
+    shadow_color: QColor,
+    shadow_offset: int = 1,
+) -> int:
+    """Draws big Minecraft digits + unmistakable crisp lowercase 's' aligned cleanly at the baseline."""
+    num_font = get_mc_font(num_pt, bold=True)
+    unit_pt = max(6, int(round(num_pt * 0.72)))
+    unit_font = get_mc_lowercase_font(unit_pt, bold=True)
+
+    painter.setFont(num_font)
+    num_fm = painter.fontMetrics()
+    num_w = num_fm.horizontalAdvance(num_str)
+    num_h = num_fm.height()
+    baseline_y = y_center + (num_fm.ascent() - num_fm.descent()) // 2
+
+    painter.setFont(unit_font)
+    unit_fm = painter.fontMetrics()
+    unit_w = unit_fm.horizontalAdvance("s")
+
+    # Draw shadow first, then foreground
+    for dx, dy, col in ((shadow_offset, shadow_offset, shadow_color), (0, 0, color)):
+        painter.setPen(col)
+        painter.setFont(num_font)
+        painter.drawText(x + dx, baseline_y + dy, num_str)
+        painter.setFont(unit_font)
+        painter.drawText(x + num_w + 1 + dx, baseline_y + dy, "s")
+
+    return num_w + 1 + unit_w
+
+
 class _QuickTimerButton(MinecraftButton):
     """Compact Minecraft timer toggle sitting directly beneath left_preview (hidden during capture/preview)."""
 
@@ -413,20 +461,27 @@ class _QuickTimerButton(MinecraftButton):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
         rect = self.rect()
+        has_focus = self.hasFocus() or self.keyboard_focused
+        is_hover = self.underMouse() or has_focus
         self.mc_assets.draw_button_bg(
             painter,
             rect,
-            is_hover=self.underMouse(),
+            is_hover=is_hover,
             is_pressed=self.isDown(),
             disabled=not self.isEnabled(),
         )
+        if has_focus and not self.isDown():
+            painter.setPen(QPen(QColor(255, 255, 255), 2))
+            painter.drawRect(rect.adjusted(1, 1, -2, -2))
+
         icon_sz = 14
-        label = f"{self._sec}s"
-        font = get_mc_font(8, bold=True)
-        painter.setFont(font)
-        fm = painter.fontMetrics()
-        tw = fm.horizontalAdvance(label)
-        gap = 4
+        num_str = str(self._sec)
+        painter.setFont(get_mc_font(8, bold=True))
+        num_w = painter.fontMetrics().horizontalAdvance(num_str)
+        painter.setFont(get_mc_lowercase_font(6, bold=True))
+        unit_w = painter.fontMetrics().horizontalAdvance("s")
+        tw = num_w + 1 + unit_w
+        gap = 5
         total_w = icon_sz + gap + tw
         x0 = (rect.width() - total_w) // 2
         iy = (rect.height() - icon_sz) // 2
@@ -441,12 +496,13 @@ class _QuickTimerButton(MinecraftButton):
             painter.setPen(QPen(QColor("#FF5555"), 1))
             painter.drawLine(x0 + 2, iy + icon_sz - 3, x0 + icon_sz - 3, iy + 2)
 
-        txt_col = QColor("#FFFF55") if self.underMouse() else (QColor("#FFFFFF") if self._sec > 0 else QColor("#B0B0B0"))
-        draw_mc_text(
+        txt_col = QColor("#FFFF55") if is_hover else (QColor("#FFFFFF") if self._sec > 0 else QColor("#B0B0B0"))
+        _draw_mc_seconds_text(
             painter,
-            label,
-            QRect(x0 + icon_sz + gap, 0, tw + 6, rect.height()),
-            align=Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            num_str,
+            x0 + icon_sz + gap,
+            rect.height() // 2,
+            num_pt=8,
             color=txt_col,
             shadow_color=QColor("#383838"),
             shadow_offset=1,
@@ -549,6 +605,10 @@ class PhotoboothScreen(BaseOverlayScreen):
             self.combo_timer.addItem(make_timer_icon(active=(sec > 0)), lbl, sec)
         self.combo_timer.setCurrentIndex(1)  # Default 3s
         _row("Timer:", self.combo_timer)
+        # Use genuine lowercase font so '3s' / '5s' never renders like '35' / '55'
+        self.combo_timer.setFont(get_mc_lowercase_font(9, bold=True))
+        if self.combo_timer.view() is not None:
+            self.combo_timer.view().setFont(get_mc_lowercase_font(9, bold=True))
 
         self.combo_flash = QComboBox(self.options_widget)
         self.combo_flash.setIconSize(QSize(12, 12))
@@ -793,8 +853,16 @@ class PhotoboothScreen(BaseOverlayScreen):
     def _on_flash_changed(self):
         key = self.combo_flash.currentData() or "off"
         self._user_flash_override = key
-        if key != "off" and hasattr(self.controller, "set_flash_color"):
-            self.controller.set_flash_color(key)
+        if key != "off":
+            if hasattr(self.controller, "set_flash_color"):
+                self.controller.set_flash_color(key)
+            # Selecting any flash color in Photobooth automatically turns flash ON!
+            if hasattr(self.controller, "set_manual_flash"):
+                self.controller.set_manual_flash(True)
+        else:
+            if hasattr(self.controller, "set_manual_flash"):
+                self.controller.set_manual_flash(False)
+            self._apply_live_flash(0.0)
 
     def _toggle_nametag(self):
         if hasattr(self.controller, "get_settings_state") and hasattr(self.controller, "set_show_nametags"):
@@ -1125,6 +1193,21 @@ class PhotoboothScreen(BaseOverlayScreen):
                 self.btn_done.setFixedWidth(inner_w)
                 self._update_preview_pixmap()
 
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self._state in ("ready", "options", "capturing"):
+            pos = event.position().toPoint()
+            in_ui = (
+                (self.outside_bar.isVisible() and self.outside_bar.geometry().contains(pos))
+                or (self.container_widget.isVisible() and self.container_widget.geometry().contains(pos))
+                or (self.btn_quick_timer.isVisible() and self.btn_quick_timer.geometry().contains(pos))
+            )
+            if not in_ui:
+                pwin = self.window()
+                view = getattr(pwin, "view", None)
+                if view is not None and view.trigger_damage_at(pos):
+                    return
+        super().mousePressEvent(event)
+
     def keyPressEvent(self, event):
         key = event.key()
         if key == Qt.Key.Key_Escape and not event.isAutoRepeat():
@@ -1143,15 +1226,32 @@ class PhotoboothScreen(BaseOverlayScreen):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
 
         if self._state == "ready":
-            # Clean unobstructed live camera view with subtle top mode pill
+            # Clean unobstructed live camera view with subtle top mode pill (true lowercase 's')
             lkey = self.combo_layout.currentData() or "strip_4"
             lbl = LAYOUTS_BY_KEY.get(lkey, PHOTOBOOTH_LAYOUTS[0]).label
             sec = int(self.combo_timer.currentData() or 0)
-            pill_w = min(250, self.width() - 24)
+            prefix = f"PHOTOBOOTH · {lbl} · "
+            num_str = str(sec)
+            mc_f = get_mc_font(8, bold=True)
+            low_f = get_mc_lowercase_font(6, bold=True)
+            painter.setFont(mc_f)
+            fm_mc = painter.fontMetrics()
+            pw_pre = fm_mc.horizontalAdvance(prefix)
+            pw_num = fm_mc.horizontalAdvance(num_str)
+            painter.setFont(low_f)
+            pw_s = painter.fontMetrics().horizontalAdvance("s")
+            total_tw = pw_pre + pw_num + 1 + pw_s
+            pill_w = min(max(220, total_tw + 20), self.width() - 24)
             badge = QRect((self.width() - pill_w) // 2, 14, pill_w, 26)
             painter.fillRect(badge, QColor(0, 0, 0, 165))
-            painter.setFont(get_mc_font(8, bold=True))
-            draw_mc_text(painter, f"PHOTOBOOTH · {lbl} · {sec}s", badge, color=QColor("#FFFF55"))
+            tx = badge.x() + max(6, (badge.width() - total_tw) // 2)
+            base_y = badge.center().y() + (fm_mc.ascent() - fm_mc.descent()) // 2
+            for dx, dy, col in ((1, 1, QColor("#383838")), (0, 0, QColor("#FFFF55"))):
+                painter.setPen(col)
+                painter.setFont(mc_f)
+                painter.drawText(tx + dx, base_y + dy, prefix + num_str)
+                painter.setFont(low_f)
+                painter.drawText(tx + pw_pre + pw_num + 1 + dx, base_y + dy, "s")
         elif self._state == "capturing":
             if self._shutter_burst:
                 key = self._effective_flash_key()
@@ -1167,12 +1267,18 @@ class PhotoboothScreen(BaseOverlayScreen):
             draw_mc_text(painter, f"SHOT {shot_no} / {self._target_shots}", badge, color=QColor("#FFFF55"))
 
             if self._countdown_sec > 0:
+                num_str = str(self._countdown_sec)
                 painter.setFont(get_mc_font(44, bold=True))
-                c_rect = QRect(0, (self.height() - 90) // 2, self.width(), 90)
-                draw_mc_text(
+                nw = painter.fontMetrics().horizontalAdvance(num_str)
+                painter.setFont(get_mc_lowercase_font(31, bold=True))
+                sw = painter.fontMetrics().horizontalAdvance("s")
+                cx0 = (self.width() - (nw + 2 + sw)) // 2
+                _draw_mc_seconds_text(
                     painter,
-                    f"{self._countdown_sec}s",
-                    c_rect,
+                    num_str,
+                    cx0,
+                    self.height() // 2,
+                    num_pt=44,
                     color=QColor("#FFFFFF"),
                     shadow_color=QColor("#000000"),
                     shadow_offset=4,
@@ -1230,7 +1336,7 @@ class LiveLayoutOverlay(BaseOverlayScreen):
         _row("Filter:", self.combo_filter)
 
         self.combo_layout = QComboBox(self.container_widget)
-        self.combo_layout.addItem("Off", "off")
+        self.combo_layout.addItem("Off (Single Cam)", "off")
         for item in PHOTOBOOTH_LAYOUTS:
             self.combo_layout.addItem(item.label, item.key)
         _row("Layout:", self.combo_layout)
@@ -1326,6 +1432,14 @@ class LiveLayoutOverlay(BaseOverlayScreen):
                 self.combo_filter.blockSignals(True)
                 self.combo_filter.setCurrentIndex(idx)
                 self.combo_filter.blockSignals(False)
+        if hasattr(self.controller, "get_live_layout"):
+            lk, ft, bk = self.controller.get_live_layout()
+            for combo, val in ((self.combo_layout, lk), (self.combo_frame, ft), (self.combo_border, bk)):
+                i = combo.findData(val)
+                if i >= 0:
+                    combo.blockSignals(True)
+                    combo.setCurrentIndex(i)
+                    combo.blockSignals(False)
         self._reposition_container()
 
     def _get_container_rect(self) -> QRect:
@@ -1348,7 +1462,14 @@ class LiveLayoutOverlay(BaseOverlayScreen):
         self.btn_close.setFixedWidth(inner_w - 6 - half_w)
 
     def mousePressEvent(self, event):
-        if not self._get_container_rect().contains(event.position().toPoint()):
+        pos = event.position().toPoint()
+        if not self._get_container_rect().contains(pos):
+            if event.button() == Qt.MouseButton.LeftButton:
+                pwin = self.window()
+                view = getattr(pwin, "view", None)
+                if view is not None and view.has_hit_target_at(pos):
+                    view.trigger_damage_at(pos)
+                    return
             self._close_screen()
             return
         super().mousePressEvent(event)

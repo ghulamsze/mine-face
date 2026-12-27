@@ -23,6 +23,7 @@ class MenuOverlay(BaseOverlayScreen):
 
     def __init__(self, parent=None):
         super().__init__(parent=parent, scrim_alpha=160)
+        self._dialog_nav_enabled = False  # Uses dedicated index navigation below
         self.selected_idx = -1  # Default tidak ada tombol terseleksi
         self.init_ui()
 
@@ -50,14 +51,22 @@ class MenuOverlay(BaseOverlayScreen):
                 self.selected_idx = (self.selected_idx + 1) % len(self.buttons)
             self._update_button_focus()
             return
-        elif key in (Qt.Key.Key_Left, Qt.Key.Key_A, Qt.Key.Key_Right, Qt.Key.Key_D):
-            # Navigasi Left/Right pada baris 2 kolom (Register Face <-> Photobooth)
+        elif key in (Qt.Key.Key_Left, Qt.Key.Key_A):
+            if self.selected_idx == 2:
+                self.selected_idx = 1
+            elif self.selected_idx == -1:
+                self.selected_idx = 0
+            else:
+                self.selected_idx = (self.selected_idx - 1) % len(self.buttons)
+            self._update_button_focus()
+            return
+        elif key in (Qt.Key.Key_Right, Qt.Key.Key_D):
             if self.selected_idx == 1:
                 self.selected_idx = 2
-            elif self.selected_idx == 2:
-                self.selected_idx = 1
+            elif self.selected_idx == -1:
+                self.selected_idx = 0
             else:
-                self.selected_idx = 1
+                self.selected_idx = (self.selected_idx + 1) % len(self.buttons)
             self._update_button_focus()
             return
         elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):

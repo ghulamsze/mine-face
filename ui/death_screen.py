@@ -72,8 +72,14 @@ class DeathScreen(BaseOverlayScreen):
 
     def keyPressEvent(self, event):
         key = event.key()
-        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space, Qt.Key.Key_Escape) and not event.isAutoRepeat():
+        if key == Qt.Key.Key_Escape and not event.isAutoRepeat():
             self._on_respawn()
+            return
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space) and not event.isAutoRepeat():
+            if self.btn_menu.hasFocus():
+                self._on_menu()
+            else:
+                self._on_respawn()
             return
         super().keyPressEvent(event)
 

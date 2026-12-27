@@ -1,3 +1,4 @@
+import time
 from PySide6.QtCore import Qt, QTimer, QRect, QEvent
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QApplication, QLineEdit, QAbstractButton,
@@ -19,7 +20,7 @@ from ui.remove_screen import RemoveScreen
 from ui.database_screen import DatabaseScreen
 from ui.dashboard_screen import DashboardScreen
 from ui.settings_screen import SettingsScreen
-from ui.photobooth_screen import PhotoboothScreen, LiveLayoutOverlay, _PhotoboothLayoutPreview
+from ui.photobooth_screen import PhotoboothScreen, LiveLayoutOverlay
 from ui.scan_overlay import ScanOverlay
 from ui.advancement_toast import AdvancementToastOverlay
 from ui.chat_overlay import ChatOverlay
@@ -231,9 +232,7 @@ class MainWindow(QMainWindow):
         self.photobooth_screen = PhotoboothScreen(self.controller, self.central_container)
         self.photobooth_screen.hide()
 
-        # Live Layout & Filter Overlay usable outside Photobooth (L / Options)
-        self.live_strip_preview = _PhotoboothLayoutPreview(self.central_container)
-        self.live_strip_preview.hide()
+        # Live Multi-Cam Layout & Filter Overlay usable outside Photobooth (L / Options)
         self._live_layout_key = "off"
         self.live_layout_overlay = LiveLayoutOverlay(self.controller, self.central_container)
         self.live_layout_overlay.hide()
@@ -251,6 +250,7 @@ class MainWindow(QMainWindow):
         self._is_game_over = False
         self._last_death_msg = ""
         self._dead_players_session = []  # List[(player_label, cause)] until Respawn
+        self._popup_close_guard_ts = 0.0
 
         # Minecraft Java Advancement Toast Overlay (top-right)
         self.advancement_toast = AdvancementToastOverlay(self.central_container)
@@ -360,18 +360,59 @@ class MainWindow(QMainWindow):
                 return "pointer"
             curr = curr.parentWidget()
 
-        # On live view: show pointer on hotbar slots (when HUD visible) or live detected player body
-        if not self._any_modal_visible() and not self.chat_overlay.is_input_open:
-            if self.hud.isVisible() and self.hud._hit_test_hotbar(local_pos) is not None:
+        # On live view, Photobooth camera area, or Live Layout: show negative crosshair over live detected player
+        can_hit_live = (
+            not self.chat_overlay.is_input_open
+            and (
+                not self._any_modal_visible()
+                or (self.photobooth_screen.isVisible() and self.photobooth_screen._state in ("ready", "options", "capturing"))
+                or self.live_layout_overlay.isVisible()
+            )
+        )
+        if can_hit_live:
+            if not self._any_modal_visible() and self.hud.isVisible() and self.hud._hit_test_hotbar(local_pos) is not None:
                 return "pointer"
             if self.view.has_hit_target_at(local_pos):
                 return "pointer"
 
         return "crosshair"
 
+    def _active_nav_dialog(self):
+        """Returns the currently active modal dialog (if any) for universal 4-way arrow + Enter routing."""
+        for dlg in (
+            self.death_screen,
+            self.menu_overlay,
+            self.register_screen,
+            self.remove_screen,
+            self.database_screen,
+            self.dashboard_screen,
+            self.settings_screen,
+            self.photobooth_screen,
+            self.live_layout_overlay,
+        ):
+            if dlg.isVisible():
+                return dlg
+        return None
+
     def eventFilter(self, watched, event):
         event_type = event.type()
         if event_type == QEvent.Type.KeyPress:
+            popup = QApplication.activePopupWidget()
+            if popup is not None:
+                if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Escape):
+                    self._popup_close_guard_ts = time.monotonic()
+                return super().eventFilter(watched, event)
+            # Universal 4-way arrow + Enter routing for ALL dialogs (guarded right after a dropdown closes!)
+            if not self.chat_overlay.is_input_open:
+                if (
+                    event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                    and (time.monotonic() - self._popup_close_guard_ts) < 0.25
+                ):
+                    return True
+                active_dlg = self._active_nav_dialog()
+                if active_dlg is not None and hasattr(active_dlg, "handle_external_nav_key"):
+                    if active_dlg.handle_external_nav_key(event):
+                        return True
             if self._handle_global_shortcut(event):
                 return True
         elif event_type in (
@@ -455,7 +496,6 @@ class MainWindow(QMainWindow):
         self._last_video_rect = vrect
         self.hud.set_video_rect(vrect)
         self.scan_overlay.set_video_rect(vrect)
-        self._position_live_strip_preview()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -577,6 +617,9 @@ class MainWindow(QMainWindow):
             self._open_or_toggle_photobooth()
             return True
         if key == Qt.Key.Key_L:
+            # Never stack Live Layout over Photobooth — close Photobooth cleanly if active
+            if self.photobooth_screen.isVisible():
+                self.photobooth_screen.hide()
             self._open_or_toggle_live_layout()
             return True
         if key == Qt.Key.Key_H:
@@ -999,48 +1042,35 @@ class MainWindow(QMainWindow):
             self._on_quick_overlay_closed()
         else:
             self._hide_all_overlays()
-            # Hide HUD while Photobooth is active so camera controls never overlap HUD icons or hotbar
+            # Suspend live multi-cam frame & hide HUD while Photobooth is active so zero overlap occurs
+            if hasattr(self.controller, "set_live_layout_suspended"):
+                self.controller.set_live_layout_suspended(True)
+            self.view.set_preserve_frame_aspect(False)
             self.hud.hide()
             self.photobooth_screen.raise_()
             self._raise_top_layers()
             self.photobooth_screen.show()
             self.photobooth_screen.setFocus()
 
-    def _position_live_strip_preview(self):
-        if not hasattr(self, "live_strip_preview"):
-            return
-        w, h = self.central_container.width(), self.central_container.height()
-        if w <= 0 or h <= 0:
-            return
-        lp_w = max(84, min(168, int(w * 0.24)))
-        lp_h = min(max(100, h - 160), max(100, min(330, int(h * 0.48))))
-        lp_y = max(48, (h - lp_h) // 2)
-        self.live_strip_preview.setGeometry(10, lp_y, lp_w, lp_h)
-
-    def _sync_live_strip_visibility(self):
-        show = (
-            self._live_layout_key not in ("", "off")
-            and not self.photobooth_screen.isVisible()
-            and not self.menu_overlay.isVisible()
-            and not self.dashboard_screen.isVisible()
-            and not self.database_screen.isVisible()
-            and not self.register_screen.isVisible()
-            and not self.settings_screen.isVisible()
-            and not self.death_screen.isVisible()
-        )
-        self.live_strip_preview.setVisible(show)
-        if show:
-            self._position_live_strip_preview()
-            self.live_strip_preview.raise_()
-            if self.live_layout_overlay.isVisible():
-                self.live_layout_overlay.raise_()
-            self._raise_top_layers()
-
     def _on_live_layout_changed(self, layout_key: str, frame_key: str, border_key: str):
         self._live_layout_key = layout_key or "off"
-        if self._live_layout_key != "off":
-            self.live_strip_preview.set_config(self._live_layout_key, frame_key, border_key)
-        self._sync_live_strip_visibility()
+        if hasattr(self.controller, "set_live_layout"):
+            self.controller.set_live_layout(self._live_layout_key, frame_key, border_key)
+        self._sync_live_frame_mode()
+
+    def _sync_live_frame_mode(self):
+        pb_open = self.photobooth_screen.isVisible()
+        if hasattr(self.controller, "set_live_layout_suspended"):
+            self.controller.set_live_layout_suspended(pb_open)
+        use_framed_aspect = (self._live_layout_key not in ("", "off")) and not pb_open
+        if use_framed_aspect:
+            if self._hud_enabled:
+                # Reserve clean top & bottom padding so live framed layout NEVER touches/covers Hotbar!
+                self.view.set_preserve_frame_aspect(True, top_pad=46, bottom_pad=116)
+            else:
+                self.view.set_preserve_frame_aspect(True, top_pad=10, bottom_pad=10)
+        else:
+            self.view.set_preserve_frame_aspect(False)
 
     def _open_or_toggle_live_layout(self):
         if self.live_layout_overlay.isVisible():
@@ -1048,16 +1078,15 @@ class MainWindow(QMainWindow):
             self._on_quick_overlay_closed()
         else:
             self._hide_all_overlays()
+            self._sync_live_frame_mode()
             self.live_layout_overlay.raise_()
             self.live_layout_overlay.show()
-            self._sync_live_strip_visibility()
             self._raise_top_layers()
             self.live_layout_overlay.setFocus()
 
     def _sync_hud_visibility(self):
         self.hud.setVisible(self._hud_enabled and not self.photobooth_screen.isVisible())
-        if hasattr(self, "live_strip_preview"):
-            self._sync_live_strip_visibility()
+        self._sync_live_frame_mode()
 
     def _toggle_hud(self):
         new_val = not self._hud_enabled

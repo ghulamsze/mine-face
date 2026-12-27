@@ -109,6 +109,9 @@ class VideoView(QWidget):
         self._flash_override_level = 0.0
         self._flash_override_color = QColor(255, 255, 255)
         self._aspect_ratio = "native"
+        self._preserve_frame_aspect = False
+        self._frame_top_pad = 0
+        self._frame_bottom_pad = 0
         self._cached_video_rect = QRect()
         self._cached_src_rect = QRect()
         self._rect_dirty = True
@@ -189,6 +192,17 @@ class VideoView(QWidget):
         clean = str(ratio or "native")
         if clean != self._aspect_ratio:
             self._aspect_ratio = clean
+            self._rect_dirty = True
+            self.update()
+
+    def set_preserve_frame_aspect(self, enabled: bool, top_pad: int = 0, bottom_pad: int = 0):
+        val = bool(enabled)
+        tp = max(0, int(top_pad)) if val else 0
+        bp = max(0, int(bottom_pad)) if val else 0
+        if val != self._preserve_frame_aspect or tp != self._frame_top_pad or bp != self._frame_bottom_pad:
+            self._preserve_frame_aspect = val
+            self._frame_top_pad = tp
+            self._frame_bottom_pad = bp
             self._rect_dirty = True
             self.update()
 
@@ -676,6 +690,22 @@ class VideoView(QWidget):
         frame_h = self._image.height()
         if frame_w <= 0 or frame_h <= 0:
             return QRect()
+
+        if self._preserve_frame_aspect:
+            self._cached_src_rect = QRect(0, 0, frame_w, frame_h)
+            avail_w = max(80, self.width() - 16)
+            avail_h = max(80, self.height() - self._frame_top_pad - self._frame_bottom_pad)
+            scale = min(avail_w / float(frame_w), avail_h / float(frame_h))
+            new_w = max(1, int(round(frame_w * scale)))
+            new_h = max(1, int(round(frame_h * scale)))
+            self._cached_video_rect = QRect(
+                (self.width() - new_w) // 2,
+                self._frame_top_pad + max(0, (avail_h - new_h) // 2),
+                new_w,
+                new_h,
+            )
+            self._rect_dirty = False
+            return self._cached_video_rect
 
         target_ar = self._target_ratio_value(frame_w, frame_h)
         if target_ar is None:

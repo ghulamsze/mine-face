@@ -208,7 +208,7 @@ MOB_SPRITES: Dict[str, Tuple[Tuple[str, ...], Dict[str, str]]] = {
             "..y..y..",
             "........",
         ),
-        {"y": "#FBC02D", "B": "#212121", "b": "#4FC3F7", "w": "#E3F2FD"},
+        {"y": "#EDC343", "B": "#302B37", "b": "#7CC9D1", "w": "#E6F7FF"},
     ),
     "flower": (
         (
@@ -569,3 +569,201 @@ def compose_photobooth(
         border_key=border_key,
     )
     return save_photobooth_image(canvas, layout_key=layout_key, output_dir=output_dir)
+
+
+# ============================================================
+# REAL-TIME LIVE FRAMED MULTI-CAMERA COMPOSITOR (<1ms/frame)
+# ============================================================
+
+_LIVE_TEMPLATE_CACHE: Dict[Tuple[str, str, str], Tuple[np.ndarray, List[Tuple[int, int, int, int]]]] = {}
+
+
+def _build_live_frame_template(
+    layout_key: str,
+    frame_theme_key: str,
+    border_key: str,
+) -> Tuple[np.ndarray, List[Tuple[int, int, int, int]]]:
+    """Builds & caches a fast live-resolution BGR frame template + slot rects for 1/3/4/6/8/9 live cams."""
+    cache_key = (layout_key, frame_theme_key, border_key)
+    cached = _LIVE_TEMPLATE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    from PIL import Image, ImageDraw
+
+    layout = LAYOUTS_BY_KEY.get(layout_key, PHOTOBOOTH_LAYOUTS[0])
+    bg_hex, text_hex = "#F8F8F8", "#2B2B2B"
+    for k, _, bg, fg in PHOTOBOOTH_FRAME_THEMES:
+        if k == frame_theme_key:
+            bg_hex, text_hex = bg, fg
+            break
+
+    max_dim = 720.0
+    scale = min(1.0, max_dim / float(max(layout.canvas_w, layout.canvas_h)))
+    cw = max(200, int(round(layout.canvas_w * scale)))
+    ch = max(200, int(round(layout.canvas_h * scale)))
+
+    canvas = Image.new("RGB", (cw, ch), bg_hex)
+    draw = ImageDraw.Draw(canvas)
+    slots: List[Tuple[int, int, int, int]] = []
+
+    def _fill_rect_pil(x: int, y: int, w: int, h: int, color_hex: str):
+        if w > 0 and h > 0:
+            draw.rectangle([x, y, x + w - 1, y + h - 1], fill=color_hex)
+
+    def _draw_sprite_pil(sprite_key: str, x: int, y: int, size: int):
+        _draw_mob_sprite_pil(draw, sprite_key, x, y, size)
+
+    def _register_region(x_off: int, region_w: int):
+        has_decor = border_key not in ("", "none")
+        pad = max(14 if has_decor else 10, int(region_w * (0.088 if has_decor else 0.055)))
+        gap = max(6, int(region_w * 0.032))
+        footer_h = max(48, int(ch * 0.118)) if layout.key != "polaroid_1x1" else int(ch * 0.21)
+
+        avail_w = region_w - pad * 2 - gap * (layout.cols - 1)
+        avail_h = ch - pad - footer_h - gap * (layout.rows - 1)
+        cell_w = max(32, avail_w // layout.cols)
+        cell_h = max(32, avail_h // layout.rows)
+
+        total_w = cell_w * layout.cols + gap * (layout.cols - 1)
+        start_x = x_off + (region_w - total_w) // 2
+        start_y = pad
+
+        for idx in range(layout.shots):
+            r = idx // layout.cols
+            c = idx % layout.cols
+            px = start_x + c * (cell_w + gap)
+            py = start_y + r * (cell_h + gap)
+            slots.append((px, py, cell_w, cell_h))
+
+        draw_border_decor(
+            border_key,
+            x_off,
+            0,
+            region_w,
+            ch,
+            pad,
+            footer_h,
+            _fill_rect_pil,
+            _draw_sprite_pil,
+        )
+
+        stamp_font = _load_caption_font(max(11, int(region_w * 0.052)))
+        stamp = "MINEFACE"
+        bbox = draw.textbbox((0, 0), stamp, font=stamp_font)
+        tw = bbox[2] - bbox[0]
+        th = bbox[3] - bbox[1]
+        tx = x_off + (region_w - tw) // 2
+        ty = ch - footer_h + (footer_h - th) // 2 - 2
+        draw.text((tx, ty), stamp, fill=text_hex, font=stamp_font)
+
+    if layout.duplicate_strip:
+        half_w = cw // 2
+        _register_region(0, half_w)
+        _register_region(half_w, cw - half_w)
+        for y in range(10, ch - 10, 12):
+            draw.line([(half_w, y), (half_w, min(ch - 10, y + 6))], fill="#999999", width=1)
+    else:
+        _register_region(0, cw)
+
+    template_bgr = cv2.cvtColor(np.array(canvas, dtype=np.uint8), cv2.COLOR_RGB2BGR)
+    if len(_LIVE_TEMPLATE_CACHE) >= 16:
+        _LIVE_TEMPLATE_CACHE.clear()
+    _LIVE_TEMPLATE_CACHE[cache_key] = (template_bgr, slots)
+    return template_bgr, slots
+
+
+def render_live_framed_camera(
+    frame_bgr: np.ndarray,
+    layout_key: str,
+    frame_theme_key: str = "white",
+    border_key: str = "creeper",
+) -> np.ndarray:
+    """Tiles the live camera frame into all slots of a Photobooth layout with frame & mob border (<1ms)."""
+    if frame_bgr is None or not layout_key or layout_key == "off":
+        return frame_bgr
+
+    template_bgr, slots = _build_live_frame_template(layout_key, frame_theme_key, border_key)
+    if not slots:
+        return frame_bgr
+
+    out = template_bgr.copy()
+    fh, fw = frame_bgr.shape[:2]
+    _, _, cell_w, cell_h = slots[0]
+    target_ar = cell_w / float(max(1, cell_h))
+    src_ar = fw / float(max(1, fh))
+
+    if src_ar > target_ar:
+        crop_w = max(1, int(round(fh * target_ar)))
+        x0 = (fw - crop_w) // 2
+        cropped = frame_bgr[:, x0:x0 + crop_w]
+    else:
+        crop_h = max(1, int(round(fw / target_ar)))
+        y0 = (fh - crop_h) // 2
+        cropped = frame_bgr[y0:y0 + crop_h, :]
+
+    interp = cv2.INTER_AREA if (cropped.shape[1] > cell_w or cropped.shape[0] > cell_h) else cv2.INTER_LINEAR
+    tile = cv2.resize(cropped, (cell_w, cell_h), interpolation=interp)
+
+    for px, py, w, h in slots:
+        if w == cell_w and h == cell_h:
+            out[py:py + h, px:px + w] = tile
+        else:
+            out[py:py + h, px:px + w] = cv2.resize(cropped, (w, h), interpolation=interp)
+
+    return out
+
+
+def map_tags_to_live_frame(
+    src_shape: Tuple[int, int],
+    nametags: List[dict],
+    layout_key: str,
+    frame_theme_key: str = "white",
+    border_key: str = "creeper",
+) -> List[dict]:
+    """Maps live face hitboxes into every tiled slot so players can be hit in ANY multi-cam slot."""
+    if not nametags or not layout_key or layout_key == "off":
+        return []
+    _, slots = _build_live_frame_template(layout_key, frame_theme_key, border_key)
+    if not slots:
+        return []
+
+    fh, fw = src_shape[:2]
+    if fw <= 0 or fh <= 0:
+        return []
+
+    _, _, cell_w, cell_h = slots[0]
+    target_ar = cell_w / float(max(1, cell_h))
+    src_ar = fw / float(max(1, fh))
+
+    if src_ar > target_ar:
+        crop_w = max(1, int(round(fh * target_ar)))
+        x0, y0 = (fw - crop_w) // 2, 0
+        crop_h = fh
+    else:
+        crop_h = max(1, int(round(fw / target_ar)))
+        x0, y0 = 0, (fh - crop_h) // 2
+        crop_w = fw
+
+    mapped: List[dict] = []
+    for px, py, w, h in slots:
+        sx = w / float(max(1, crop_w))
+        sy = h / float(max(1, crop_h))
+        for tag in nametags:
+            bbox = tag.get("bbox")
+            if bbox is None:
+                continue
+            bx1 = px + max(0.0, min(float(w), (float(bbox[0]) - x0) * sx))
+            by1 = py + max(0.0, min(float(h), (float(bbox[1]) - y0) * sy))
+            bx2 = px + max(0.0, min(float(w), (float(bbox[2]) - x0) * sx))
+            by2 = py + max(0.0, min(float(h), (float(bbox[3]) - y0) * sy))
+            if (bx2 - bx1) >= 6.0 and (by2 - by1) >= 6.0:
+                mapped.append({
+                    "track_id": tag["track_id"],
+                    "bbox": [bx1, by1, bx2, by2],
+                    "name": tag.get("name", ""),
+                    "nim": tag.get("nim"),
+                    "hidden_label": True,
+                    "body_mask": None,
+                })
+    return mapped

@@ -33,6 +33,9 @@ _COMBO_STYLE = """
     QComboBox:hover {
         border: 2px solid #A8A8A8;
     }
+    QComboBox:focus {
+        border: 2px solid #FFFF55;
+    }
     QComboBox::drop-down {
         border: none;
         width: 22px;
@@ -55,7 +58,11 @@ _SPIN_STYLE = """
         min-height: 22px;
     }
     QSpinBox:focus {
-        border: 2px solid #FFFFFF;
+        border: 2px solid #FFFF55;
+    }
+    QSpinBox[mc_editing="true"] {
+        background-color: #1D2B1D;
+        border: 2px solid #55FF55;
     }
 """
 
@@ -434,8 +441,13 @@ class SettingsScreen(BaseOverlayScreen):
         self.btn_scoreboard.setText(f"Server: {'ON' if st.get('show_scoreboard', True) else 'OFF'}")
         self.btn_nametag.setText(f"Nametag: {'ON' if st['show_nametags'] else 'OFF'}")
         self.btn_sound.setText(f"Sound: {'OFF' if st['sound_muted'] else 'ON'}")
+        live_lk = self.controller.get_live_layout()[0] if hasattr(self.controller, "get_live_layout") else "off"
         cur_filter = self.controller.get_photobooth_filter() if hasattr(self.controller, "get_photobooth_filter") else "none"
-        if cur_filter and cur_filter != "none":
+        if live_lk and live_lk != "off":
+            from utils.photobooth_composer import LAYOUTS_BY_KEY
+            lo = LAYOUTS_BY_KEY.get(live_lk)
+            self.btn_live_layout.setText(f"Layout: {lo.label if lo else live_lk}")
+        elif cur_filter and cur_filter != "none":
             from utils.photobooth_filters import PHOTOBOOTH_FILTERS
             lbl_map = dict(PHOTOBOOTH_FILTERS)
             self.btn_live_layout.setText(f"Layout: {lbl_map.get(cur_filter, cur_filter)}")

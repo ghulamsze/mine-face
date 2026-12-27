@@ -61,6 +61,9 @@ _COMBO_STYLE = """
     QComboBox:hover {
         border: 2px solid #A8A8A8;
     }
+    QComboBox:focus {
+        border: 2px solid #FFFF55;
+    }
     QComboBox::drop-down {
         border: none;
         width: 22px;
@@ -680,6 +683,7 @@ class DashboardScreen(BaseOverlayScreen):
         self.calendar_dialog.show()
         self._reposition_container()
         self.calendar_dialog.raise_()
+        self.setFocus()
         self.update()
 
     def _close_calendar(self, restore_daily: bool = True):
@@ -690,6 +694,7 @@ class DashboardScreen(BaseOverlayScreen):
         if restore_daily:
             self.container_widget.show()
             self._reposition_container()
+            self.btn_date.setFocus()
         self.update()
 
     def _on_calendar_picked(self, picked_date: date):
