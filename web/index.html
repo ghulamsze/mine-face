@@ -29,15 +29,15 @@
       </div>
     </div>
 
-    <!-- Top-center HUD icon buttons -->
+    <!-- Top-center HUD icon buttons: EXACT desktop order Emote | Chat | Menu -->
     <div id="hud-top-bar">
-      <button id="hud-btn-menu" class="mc-icon-btn" title="Game Menu (Esc)">
+      <button id="hud-btn-emote" class="mc-icon-btn" title="Daily Attendance (H)">
         <canvas width="36" height="36"></canvas>
       </button>
       <button id="hud-btn-chat" class="mc-icon-btn" title="Chat (T / /)">
         <canvas width="36" height="36"></canvas>
       </button>
-      <button id="hud-btn-emote" class="mc-icon-btn" title="Daily Attendance (H)">
+      <button id="hud-btn-menu" class="mc-icon-btn" title="Game Menu (Esc)">
         <canvas width="36" height="36"></canvas>
       </button>
     </div>
@@ -58,9 +58,9 @@
       <input id="chat-input" type="text" maxlength="160" autocomplete="off" spellcheck="false" class="hidden" placeholder="Type message or /help..." />
     </div>
 
-    <!-- Game Menu (Esc) -->
+    <!-- Game Menu (Esc) — authentic transparent layout over dark scrim (matches desktop menu_overlay.py) -->
     <div id="menu-overlay" class="overlay hidden" data-scrim="dark">
-      <div class="mc-panel dialog-std center-col">
+      <div class="mc-menu-bare">
         <div class="mc-title lg">Game Menu</div>
         <button id="menu-resume" class="mc-btn full">Back to Game</button>
         <div class="btn-row-2">
@@ -87,22 +87,12 @@
             <button id="opt-camera" class="mc-btn">Camera #0</button>
             <button id="opt-mirror" class="mc-btn">Mirror: ON</button>
           </div>
-          <select id="opt-ratio" class="mc-select">
-            <option value="native">Ratio: Native</option>
-            <option value="9:16">Ratio: 9:16 Portrait</option>
-            <option value="16:9">Ratio: 16:9 Wide</option>
-            <option value="4:3">Ratio: 4:3 Classic</option>
-            <option value="3:4">Ratio: 3:4 Portrait</option>
-            <option value="1:1">Ratio: 1:1 Square</option>
-            <option value="4:5">Ratio: 4:5 Social</option>
-            <option value="2:3">Ratio: 2:3 Print 4x6</option>
-            <option value="free">Ratio: Fill Window</option>
-          </select>
+          <div id="opt-ratio" class="mc-dd" data-name="opt-ratio"></div>
           <div class="btn-row-2">
             <button id="opt-manual-flash" class="mc-btn">Flash: OFF</button>
             <button id="opt-auto-flash" class="mc-btn">Auto Flash: ON</button>
           </div>
-          <select id="opt-flash-color" class="mc-select"></select>
+          <div id="opt-flash-color" class="mc-dd" data-name="opt-flash-color"></div>
           <label class="mc-slider-wrap">
             <input id="opt-flash-strength" type="range" min="0" max="100" step="5" value="100" />
             <span id="opt-flash-strength-lbl">Flash: 100%</span>
@@ -120,7 +110,7 @@
             <button id="opt-nametag" class="mc-btn">Nametag: ON</button>
             <button id="opt-sound" class="mc-btn">Sound: ON</button>
           </div>
-          <button id="opt-layout-filter" class="mc-btn full">Layout & Filter</button>
+          <button id="opt-layout-filter" class="mc-btn full">Layout &amp; Filter</button>
           <div class="btn-row-2">
             <button id="opt-auto-present" class="mc-btn">Auto Present: OFF</button>
             <button id="opt-reset" class="mc-btn">Reset Defaults</button>
@@ -137,7 +127,9 @@
         <div class="dash-hdr">
           <div class="hdr-spacer"></div>
           <div id="dash-title" class="mc-title">DAILY ATTENDANCE</div>
-          <button id="dash-mode-btn" class="mc-btn icon-sq" title="Summary / Daily">U</button>
+          <button id="dash-mode-btn" class="mc-btn icon-sq" title="Attendance Summary / Daily">
+            <img id="dash-mode-icon" class="mc-px-icon" alt="Summary" />
+          </button>
         </div>
 
         <div id="dash-daily-controls">
@@ -224,7 +216,10 @@
 
       <div id="pb-left-wrap">
         <canvas id="pb-left-preview"></canvas>
-        <button id="pb-quick-timer" class="mc-btn timer-btn">3<span class="unit-s">s</span></button>
+        <button id="pb-quick-timer" class="mc-btn timer-btn">
+          <img id="pb-timer-icon" class="mc-px-icon sm" alt="" />
+          <span id="pb-timer-text">3<span class="unit-s">s</span></span>
+        </button>
       </div>
 
       <div id="pb-outside-bar">
@@ -238,17 +233,17 @@
 
       <div id="pb-options-panel" class="mc-panel dialog-right hidden">
         <div class="mc-title">PHOTOBOOTH OPTIONS</div>
-        <div class="form-row"><label>Layout:</label><select id="pb-layout" class="mc-select"></select></div>
-        <div class="form-row"><label>Timer:</label><select id="pb-timer" class="mc-select timer-select"></select></div>
-        <div class="form-row"><label>Flash:</label><select id="pb-flash" class="mc-select"></select></div>
-        <div class="form-row"><label>Frame:</label><select id="pb-frame" class="mc-select"></select></div>
-        <div class="form-row"><label>Border:</label><select id="pb-border" class="mc-select"></select></div>
-        <div class="form-row"><label>Filter:</label><select id="pb-filter" class="mc-select"></select></div>
+        <div class="form-row"><label>Layout:</label><div id="pb-layout" class="mc-dd"></div></div>
+        <div class="form-row"><label>Timer:</label><div id="pb-timer" class="mc-dd is-timer"></div></div>
+        <div class="form-row"><label>Flash:</label><div id="pb-flash" class="mc-dd"></div></div>
+        <div class="form-row"><label>Frame:</label><div id="pb-frame" class="mc-dd"></div></div>
+        <div class="form-row"><label>Border:</label><div id="pb-border" class="mc-dd"></div></div>
+        <div class="form-row"><label>Filter:</label><div id="pb-filter" class="mc-dd"></div></div>
         <div class="btn-row-2">
           <button id="pb-autosave" class="mc-btn">Auto Save: OFF</button>
           <button id="pb-nametag" class="mc-btn">Nametag: ON</button>
         </div>
-        <button id="pb-options-done" class="mc-btn full">Apply & Back</button>
+        <button id="pb-options-done" class="mc-btn full">Apply &amp; Back</button>
       </div>
 
       <div id="pb-preview-panel" class="mc-panel dialog-std hidden">
@@ -267,10 +262,10 @@
     <div id="layout-overlay" class="overlay hidden" data-scrim="none">
       <div id="layout-panel" class="mc-panel dialog-right">
         <div class="mc-title">LIVE LAYOUT</div>
-        <div class="form-row"><label>Filter:</label><select id="ll-filter" class="mc-select"></select></div>
-        <div class="form-row"><label>Layout:</label><select id="ll-layout" class="mc-select"></select></div>
-        <div class="form-row"><label>Frame:</label><select id="ll-frame" class="mc-select"></select></div>
-        <div class="form-row"><label>Border:</label><select id="ll-border" class="mc-select"></select></div>
+        <div class="form-row"><label>Filter:</label><div id="ll-filter" class="mc-dd"></div></div>
+        <div class="form-row"><label>Layout:</label><div id="ll-layout" class="mc-dd"></div></div>
+        <div class="form-row"><label>Frame:</label><div id="ll-frame" class="mc-dd"></div></div>
+        <div class="form-row"><label>Border:</label><div id="ll-border" class="mc-dd"></div></div>
         <div class="btn-row-2">
           <button id="ll-reset" class="mc-btn">Reset</button>
           <button id="ll-done" class="mc-btn">Done</button>
@@ -301,7 +296,7 @@
         <input id="db-search" type="text" class="mc-input" placeholder="Search ID, name, or NIM..." />
         <div class="table-wrap">
           <table class="mc-table">
-            <thead><tr><th>ID</th><th>NAME</th><th>NIM</th></tr></thead>
+            <thead><tr><th>ID</th><th>NAME</th><th>NIM</th><th>FACE</th></tr></thead>
             <tbody id="db-tbody"></tbody>
           </table>
           <div id="db-empty" class="mc-empty hidden">No players registered.</div>
@@ -311,8 +306,9 @@
           <input id="db-edit-nim" type="text" inputmode="numeric" class="mc-input" placeholder="NIM" />
         </div>
         <div id="db-feedback" class="mc-notice hidden"></div>
-        <div class="btn-row-2">
+        <div class="btn-row-3">
           <button id="db-save-btn" class="mc-btn">Save Edit</button>
+          <button id="db-scan-btn" class="mc-btn">Scan Face</button>
           <button id="db-delete-btn" class="mc-btn danger">Remove</button>
         </div>
         <button id="db-close-btn" class="mc-btn full">Close</button>

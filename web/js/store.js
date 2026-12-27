@@ -7,11 +7,13 @@ import {
   getSessionById,
   toIsoDate,
 } from "./schedule.js";
+import { DEFAULT_ATTENDANCE, DEFAULT_PLAYERS } from "./seed-data.js";
 
 const KEYS = {
   players: "mineface_players_v1",
   attendance: "mineface_attendance_v1",
   settings: "mineface_settings_v1",
+  seeded: "mineface_seeded_v2",
 };
 
 export const DEFAULT_SETTINGS = Object.freeze({
@@ -65,10 +67,35 @@ function parseIdNum(pid) {
 
 export class MineFaceStore {
   constructor() {
-    this.players = readJson(KEYS.players, []);
-    this.records = readJson(KEYS.attendance, {});
+    const rawPlayers = readJson(KEYS.players, null);
+    const rawRecords = readJson(KEYS.attendance, null);
+    const alreadySeeded = readJson(KEYS.seeded, false);
+
+    if (!alreadySeeded && (!Array.isArray(rawPlayers) || rawPlayers.length === 0)) {
+      this.players = JSON.parse(JSON.stringify(DEFAULT_PLAYERS));
+      this.records = JSON.parse(JSON.stringify(DEFAULT_ATTENDANCE));
+      writeJson(KEYS.players, this.players);
+      writeJson(KEYS.attendance, this.records);
+      writeJson(KEYS.seeded, true);
+    } else {
+      this.players = Array.isArray(rawPlayers) ? rawPlayers : [];
+      this.records = rawRecords && typeof rawRecords === "object" ? rawRecords : {};
+      if (!alreadySeeded) writeJson(KEYS.seeded, true);
+    }
     this.settings = { ...DEFAULT_SETTINGS, ...readJson(KEYS.settings, {}) };
     this._sortPlayers();
+  }
+
+  hasAnyFaceDescriptors() {
+    return this.players.some((p) => Array.isArray(p.descriptors) && p.descriptors.length > 0);
+  }
+
+  attachDescriptors(playerId, descriptors = []) {
+    const p = this.getPlayer(playerId);
+    if (!p) throw new Error("Player not found.");
+    p.descriptors = descriptors.map((d) => Array.from(d));
+    this._savePlayers();
+    return p;
   }
 
   _sortPlayers() {
@@ -116,7 +143,14 @@ export class MineFaceStore {
     if (!cleanName) throw new Error("Name cannot be empty.");
     if (!cleanNim) throw new Error("NIM cannot be empty.");
     if (!/^\d+$/.test(cleanNim)) throw new Error("NIM must contain numbers only.");
-    if (this.players.some((p) => p.nim === cleanNim)) {
+    const existing = this.players.find((p) => p.nim === cleanNim);
+    if (existing) {
+      if (descriptors.length > 0 && (!existing.descriptors || existing.descriptors.length === 0)) {
+        existing.name = cleanName || existing.name;
+        existing.descriptors = descriptors.map((d) => Array.from(d));
+        this._savePlayers();
+        return existing;
+      }
       throw new Error(`NIM '${cleanNim}' is already registered.`);
     }
     const player = {

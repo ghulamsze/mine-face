@@ -2,6 +2,7 @@
 // Photobooth, Combat VFX, Daily Attendance + Calendar Dialog, Live Chat & Keyboard Navigation.
 
 import { Assets, Sound } from "./assets.js";
+import { McSelect, closeAllDropdowns, isAnyDropdownOpen } from "./mc-select.js";
 import {
   formatDateEn,
   getActiveSession,
@@ -95,10 +96,17 @@ const state = {
 
 const video = $("webcam");
 const stage = $("stage");
-const sctx = stage.getContext("2d");
+const sctx = stage.getContext("2d", { alpha: false });
 const workCam = document.createElement("canvas");
-const wctx = workCam.getContext("2d", { willReadFrequently: true });
+const wctx = workCam.getContext("2d");
+const lumaCanvas = document.createElement("canvas");
+lumaCanvas.width = 32;
+lumaCanvas.height = 18;
+const lumaCtx = lumaCanvas.getContext("2d", { willReadFrequently: true });
 const framedCanvas = document.createElement("canvas");
+
+const dd = {}; // Custom icon-enabled Minecraft dropdown registry
+let regTargetPlayerId = null;
 
 const faceEngine = new BrowserFaceEngine(store, (playerName, res) => {
   const status = res.status || "PRESENT";
@@ -481,10 +489,12 @@ const OVERLAY_IDS = [
 
 function hideAllOverlays() {
   closeChat();
+  closeAllDropdowns();
   stopPbCountdown();
   state.pbFlashOverride = 0;
   if (state.pbState !== "closed") state.pbState = "closed";
   faceEngine.cancelRegistration();
+  regTargetPlayerId = null;
   OVERLAY_IDS.forEach((id) => $(id).classList.add("hidden"));
   syncHudVisibility();
 }
@@ -513,25 +523,45 @@ function closeMenu() {
 // ============================================================
 
 function populateOptionSelects() {
-  const fc = $("opt-flash-color");
-  fc.innerHTML = "";
-  for (const [k, lbl] of PHOTOBOOTH_FLASH_COLORS) {
-    if (k === "off") continue;
-    const o = document.createElement("option");
-    o.value = k;
-    o.textContent = `Flash Color: ${lbl}`;
-    fc.appendChild(o);
+  if (!dd.optRatio) {
+    dd.optRatio = new McSelect($("opt-ratio"), {
+      onChange: (v) => store.saveSettings({ aspectRatio: v }),
+    });
   }
+  dd.optRatio.setItems([
+    { value: "native", label: "Ratio: Native" },
+    { value: "9:16", label: "Ratio: 9:16 Portrait" },
+    { value: "16:9", label: "Ratio: 16:9 Wide" },
+    { value: "4:3", label: "Ratio: 4:3 Classic" },
+    { value: "3:4", label: "Ratio: 3:4 Portrait" },
+    { value: "1:1", label: "Ratio: 1:1 Square" },
+    { value: "4:5", label: "Ratio: 4:5 Social" },
+    { value: "2:3", label: "Ratio: 2:3 Print 4x6" },
+    { value: "free", label: "Ratio: Fill Window" },
+  ]);
+
+  if (!dd.optFlashColor) {
+    dd.optFlashColor = new McSelect($("opt-flash-color"), {
+      onChange: (v) => store.saveSettings({ flashColor: v }),
+    });
+  }
+  dd.optFlashColor.setItems(
+    PHOTOBOOTH_FLASH_COLORS.filter(([k]) => k !== "off").map(([k, lbl, val]) => ({
+      value: k,
+      label: `Flash Color: ${lbl}`,
+      icon: Assets.makeColorSwatchUrl(val),
+    }))
+  );
 }
 
 function syncOptionsUI() {
   const s = store.settings;
   $("opt-camera").textContent = `Camera #${state.deviceIdx}`;
   $("opt-mirror").textContent = `Mirror: ${s.mirror ? "ON" : "OFF"}`;
-  $("opt-ratio").value = s.aspectRatio;
+  dd.optRatio?.setValue(s.aspectRatio, true);
   $("opt-manual-flash").textContent = `Flash: ${s.manualFlash ? "ON" : "OFF"}`;
   $("opt-auto-flash").textContent = `Auto Flash: ${s.autoFlash ? "ON" : "OFF"}`;
-  $("opt-flash-color").value = s.flashColor;
+  dd.optFlashColor?.setValue(s.flashColor, true);
   $("opt-flash-strength").value = s.flashStrength;
   $("opt-flash-strength").disabled = !(s.manualFlash || s.autoFlash);
   $("opt-flash-strength-lbl").textContent = `Flash: ${s.flashStrength === 0 ? "OFF" : s.flashStrength + "%"}`;
@@ -613,6 +643,7 @@ function populateHistoryCourses() {
 function renderDashboard() {
   const isDaily = state.dashMode === "daily";
   $("dash-title").textContent = isDaily ? "DAILY ATTENDANCE" : "ATTENDANCE SUMMARY";
+  $("dash-mode-btn").classList.toggle("active", !isDaily);
   $("dash-daily-controls").classList.toggle("hidden", !isDaily);
   $("dash-status-bar").classList.toggle("hidden", !isDaily);
   $("dash-filter-status").classList.toggle("hidden", !isDaily);
@@ -626,7 +657,7 @@ function renderDashboard() {
 
   if (isDaily) {
     const iso = toIsoDate(state.dashDate);
-    $("dash-date-btn").textContent = formatDateEn(state.dashDate);
+    $("dash-date-btn").textContent = `${formatDateEn(state.dashDate)} ▼`;
     const sess = getSessionsForDate(state.dashDate).find((s) => s.session_id === state.dashSessionId);
     $("dash-course-meta").textContent = sess?.metaLabel || "";
 
@@ -780,30 +811,102 @@ function renderCalendarDialog() {
 // ============================================================
 
 function populatePhotoboothSelects() {
-  const fill = (id, pairs) => {
-    const el = $(id);
-    el.innerHTML = "";
-    for (const [k, lbl] of pairs) {
-      const o = document.createElement("option");
-      o.value = String(k);
-      o.textContent = lbl;
-      el.appendChild(o);
-    }
-  };
-  fill("pb-layout", PHOTOBOOTH_LAYOUTS.map((l) => [l.key, l.label]));
-  fill("pb-timer", [[0, "0s"], [3, "3s"], [5, "5s"], [10, "10s"]]);
-  $("pb-timer").value = "3";
-  fill("pb-flash", PHOTOBOOTH_FLASH_COLORS.map(([k, l]) => [k, l]));
-  fill("pb-frame", PHOTOBOOTH_FRAME_THEMES.map(([k, l]) => [k, l]));
-  fill("pb-border", PHOTOBOOTH_BORDER_DECOR);
-  $("pb-border").value = "creeper";
-  fill("pb-filter", PHOTOBOOTH_FILTERS);
+  const layoutItems = PHOTOBOOTH_LAYOUTS.map((l) => ({ value: l.key, label: l.label }));
+  const timerItems = [
+    { value: "0", label: "0s", icon: Assets.urls.icon_clock_off || "" },
+    { value: "3", label: "3s", icon: Assets.urls.icon_clock || "" },
+    { value: "5", label: "5s", icon: Assets.urls.icon_clock || "" },
+    { value: "10", label: "10s", icon: Assets.urls.icon_clock || "" },
+  ];
+  const flashItems = PHOTOBOOTH_FLASH_COLORS.map(([k, lbl, val]) => ({
+    value: k,
+    label: lbl,
+    icon: Assets.makeColorSwatchUrl(val),
+  }));
+  const frameItems = PHOTOBOOTH_FRAME_THEMES.map(([k, lbl, bg, fg]) => ({
+    value: k,
+    label: lbl,
+    icon: Assets.makeFrameIconUrl(bg, fg),
+  }));
+  const borderItems = PHOTOBOOTH_BORDER_DECOR.map(([k, lbl]) => ({
+    value: k,
+    label: lbl,
+    icon: Assets.makeBorderIconUrl(k),
+  }));
+  const filterItems = PHOTOBOOTH_FILTERS.map(([k, lbl]) => ({
+    value: k,
+    label: lbl,
+    icon: Assets.makeFilterIconUrl(k),
+  }));
 
-  fill("ll-filter", PHOTOBOOTH_FILTERS);
-  fill("ll-layout", [["off", "Off (Single Cam)"], ...PHOTOBOOTH_LAYOUTS.map((l) => [l.key, l.label])]);
-  fill("ll-frame", PHOTOBOOTH_FRAME_THEMES.map(([k, l]) => [k, l]));
-  fill("ll-border", PHOTOBOOTH_BORDER_DECOR);
-  $("ll-border").value = "creeper";
+  const previewHover = (lKey, fKey, bKey) => {
+    renderStripMiniPreview($("pb-left-preview"), lKey, fKey, bKey, state.pbCaptured);
+  };
+
+  if (!dd.pbLayout) {
+    dd.pbLayout = new McSelect($("pb-layout"), {
+      onChange: () => syncPhotoboothFromSettings(),
+      onHover: (v) => previewHover(v, dd.pbFrame.getValue(), dd.pbBorder.getValue()),
+    });
+    dd.pbTimer = new McSelect($("pb-timer"), {
+      onChange: (v) => { state.pbTimerSec = Number(v); syncPhotoboothFromSettings(); },
+    });
+    dd.pbFlash = new McSelect($("pb-flash"), {
+      onChange: (k) => {
+        state.pbUserFlashOverride = k;
+        if (k !== "off") {
+          store.saveSettings({ flashColor: k, manualFlash: true });
+        } else {
+          store.saveSettings({ manualFlash: false });
+          state.pbFlashOverride = 0;
+        }
+      },
+    });
+    dd.pbFrame = new McSelect($("pb-frame"), {
+      onChange: () => syncPhotoboothFromSettings(),
+      onHover: (v) => previewHover(dd.pbLayout.getValue(), v, dd.pbBorder.getValue()),
+    });
+    dd.pbBorder = new McSelect($("pb-border"), {
+      onChange: () => syncPhotoboothFromSettings(),
+      onHover: (v) => previewHover(dd.pbLayout.getValue(), dd.pbFrame.getValue(), v),
+    });
+    dd.pbFilter = new McSelect($("pb-filter"), {
+      onChange: (v) => { state.activeFilter = v; },
+      onHover: (v) => { state.activeFilter = v; },
+    });
+
+    dd.llFilter = new McSelect($("ll-filter"), {
+      onChange: (v) => { state.activeFilter = v; },
+      onHover: (v) => { state.activeFilter = v; },
+    });
+    dd.llLayout = new McSelect($("ll-layout"), {
+      onChange: (v) => { state.liveLayout = v; },
+      onHover: (v) => { state.liveLayout = v; },
+    });
+    dd.llFrame = new McSelect($("ll-frame"), {
+      onChange: (v) => { state.liveFrame = v; },
+      onHover: (v) => { state.liveFrame = v; },
+    });
+    dd.llBorder = new McSelect($("ll-border"), {
+      onChange: (v) => { state.liveBorder = v; },
+      onHover: (v) => { state.liveBorder = v; },
+    });
+  }
+
+  dd.pbLayout.setItems(layoutItems);
+  dd.pbTimer.setItems(timerItems);
+  dd.pbTimer.setValue(String(state.pbTimerSec), true);
+  dd.pbFlash.setItems(flashItems);
+  dd.pbFrame.setItems(frameItems);
+  dd.pbBorder.setItems(borderItems);
+  if (!dd.pbBorder.getValue() || dd.pbBorder.getValue() === "none") dd.pbBorder.setValue("creeper", true);
+  dd.pbFilter.setItems(filterItems);
+
+  dd.llFilter.setItems(filterItems);
+  dd.llLayout.setItems([{ value: "off", label: "Off (Single Cam)" }, ...layoutItems]);
+  dd.llFrame.setItems(frameItems);
+  dd.llBorder.setItems(borderItems);
+  if (!dd.llBorder.getValue() || dd.llBorder.getValue() === "none") dd.llBorder.setValue("creeper", true);
 }
 
 function getEffectivePbFlash() {
@@ -814,14 +917,20 @@ function getEffectivePbFlash() {
 }
 
 function syncPhotoboothFromSettings() {
-  $("pb-flash").value = getEffectivePbFlash();
-  $("pb-filter").value = state.activeFilter;
+  dd.pbFlash?.setValue(getEffectivePbFlash(), true);
+  dd.pbFilter?.setValue(state.activeFilter, true);
+  dd.pbTimer?.setValue(String(state.pbTimerSec), true);
   $("pb-autosave").textContent = `Auto Save: ${store.settings.photoboothAutoSave ? "ON" : "OFF"}`;
   $("pb-nametag").textContent = `Nametag: ${store.settings.showNametags ? "ON" : "OFF"}`;
-  $("pb-quick-timer").innerHTML = `${state.pbTimerSec}<span class="unit-s">s</span>`;
-  const lo = LAYOUTS_BY_KEY[$("pb-layout").value] || PHOTOBOOTH_LAYOUTS[0];
+  $("pb-timer-text").innerHTML = `${state.pbTimerSec}<span class="unit-s">s</span>`;
+  const tIcon = $("pb-timer-icon");
+  if (tIcon) tIcon.src = state.pbTimerSec > 0 ? (Assets.urls.icon_clock || "") : (Assets.urls.icon_clock_off || "");
+  const lKey = dd.pbLayout?.getValue() || "strip_4";
+  const fKey = dd.pbFrame?.getValue() || "white";
+  const bKey = dd.pbBorder?.getValue() || "creeper";
+  const lo = LAYOUTS_BY_KEY[lKey] || PHOTOBOOTH_LAYOUTS[0];
   $("pb-top-pill").innerHTML = `PHOTOBOOTH · ${lo.label} · ${state.pbTimerSec}<span class="unit-s">s</span>`;
-  renderStripMiniPreview($("pb-left-preview"), lo.key, $("pb-frame").value, $("pb-border").value, state.pbCaptured);
+  renderStripMiniPreview($("pb-left-preview"), lo.key, fKey, bKey, state.pbCaptured);
 }
 
 function openPhotobooth() {
@@ -865,7 +974,8 @@ function stopPbCountdown() {
 }
 
 function startPbCapture() {
-  const lo = LAYOUTS_BY_KEY[$("pb-layout").value] || PHOTOBOOTH_LAYOUTS[0];
+  closeAllDropdowns();
+  const lo = LAYOUTS_BY_KEY[dd.pbLayout?.getValue()] || PHOTOBOOTH_LAYOUTS[0];
   state.pbState = "capturing";
   state.pbTargetShots = lo.shots;
   state.pbCaptured = [];
@@ -879,8 +989,15 @@ function startPbCapture() {
 
 function beginNextPbShot() {
   if (state.pbState !== "capturing") return;
-  const lo = LAYOUTS_BY_KEY[$("pb-layout").value] || PHOTOBOOTH_LAYOUTS[0];
-  renderStripMiniPreview($("pb-left-preview"), lo.key, $("pb-frame").value, $("pb-border").value, state.pbCaptured, state.pbCaptured.length);
+  const lo = LAYOUTS_BY_KEY[dd.pbLayout?.getValue()] || PHOTOBOOTH_LAYOUTS[0];
+  renderStripMiniPreview(
+    $("pb-left-preview"),
+    lo.key,
+    dd.pbFrame?.getValue() || "white",
+    dd.pbBorder?.getValue() || "creeper",
+    state.pbCaptured,
+    state.pbCaptured.length
+  );
   const fk = getEffectivePbFlash();
   if (fk !== "off") {
     state.pbFlashOverride = 0.82;
@@ -946,8 +1063,13 @@ function finishPbCapture() {
   $("pb-top-pill").classList.add("hidden");
   $("pb-left-wrap").classList.add("hidden");
   $("pb-outside-bar").classList.add("hidden");
-  const lo = LAYOUTS_BY_KEY[$("pb-layout").value] || PHOTOBOOTH_LAYOUTS[0];
-  const resultCanvas = renderHighResPhotobooth(state.pbCaptured, lo.key, $("pb-frame").value, $("pb-border").value);
+  const lo = LAYOUTS_BY_KEY[dd.pbLayout?.getValue()] || PHOTOBOOTH_LAYOUTS[0];
+  const resultCanvas = renderHighResPhotobooth(
+    state.pbCaptured,
+    lo.key,
+    dd.pbFrame?.getValue() || "white",
+    dd.pbBorder?.getValue() || "creeper"
+  );
   state.pbResultUrl = resultCanvas.toDataURL("image/png");
   $("pb-result-img").src = state.pbResultUrl;
   $("pb-preview-panel").classList.remove("hidden");
@@ -966,7 +1088,7 @@ function savePbPng(auto = false) {
   state.pbAlreadySaved = true;
   $("pb-save-btn").textContent = "Saved";
   $("pb-save-btn").disabled = true;
-  const fname = `mineface_${$("pb-layout").value}_${Date.now()}.png`;
+  const fname = `mineface_${dd.pbLayout?.getValue() || "strip_4"}_${Date.now()}.png`;
   const a = document.createElement("a");
   a.href = state.pbResultUrl;
   a.download = fname;
@@ -984,10 +1106,10 @@ function openLiveLayout() {
     return;
   }
   hideAllOverlays();
-  $("ll-filter").value = state.activeFilter;
-  $("ll-layout").value = state.liveLayout;
-  $("ll-frame").value = state.liveFrame;
-  $("ll-border").value = state.liveBorder;
+  dd.llFilter?.setValue(state.activeFilter, true);
+  dd.llLayout?.setValue(state.liveLayout, true);
+  dd.llFrame?.setValue(state.liveFrame, true);
+  dd.llBorder?.setValue(state.liveBorder, true);
   $("layout-overlay").classList.remove("hidden");
 }
 
@@ -995,10 +1117,13 @@ function openLiveLayout() {
 // REGISTER & DATABASE DIALOGS
 // ============================================================
 
-function openRegister() {
+function openRegister(prefillPlayer = null) {
   hideAllOverlays();
-  $("reg-name").value = "";
-  $("reg-nim").value = "";
+  regTargetPlayerId = prefillPlayer ? prefillPlayer.player_id : null;
+  $("reg-name").value = prefillPlayer ? prefillPlayer.name : "";
+  $("reg-nim").value = prefillPlayer ? prefillPlayer.nim : "";
+  $("reg-name").readOnly = Boolean(prefillPlayer);
+  $("reg-nim").readOnly = Boolean(prefillPlayer);
   $("reg-name").classList.remove("invalid");
   $("reg-nim").classList.remove("invalid");
   $("reg-status").classList.add("hidden");
@@ -1006,7 +1131,14 @@ function openRegister() {
   $("reg-start").classList.remove("hidden");
   $("reg-save").classList.add("hidden");
   $("register-overlay").classList.remove("hidden");
-  $("reg-name").focus();
+  if (prefillPlayer) {
+    $("reg-status").textContent = `Scan face for ${prefillPlayer.name} (${prefillPlayer.player_id})`;
+    $("reg-status").className = "mc-notice";
+    $("reg-status").classList.remove("hidden");
+    $("reg-start").focus();
+  } else {
+    $("reg-name").focus();
+  }
 }
 
 function openDatabase() {
@@ -1033,7 +1165,9 @@ function renderDatabase() {
   for (const p of list) {
     const tr = document.createElement("tr");
     if (p.player_id === state.dbSelectedId) tr.className = "selected";
-    tr.innerHTML = `<td>${p.player_id}</td><td class="left">${p.name}</td><td>${p.nim}</td>`;
+    const hasFace = Array.isArray(p.descriptors) && p.descriptors.length > 0;
+    const faceCell = hasFace ? `<span class="txt-green">OK</span>` : `<span class="txt-yellow">NONE</span>`;
+    tr.innerHTML = `<td>${p.player_id}</td><td class="left">${p.name}</td><td>${p.nim}</td><td>${faceCell}</td>`;
     tr.onclick = () => {
       state.dbSelectedId = p.player_id;
       $("db-edit-name").value = p.name;
@@ -1046,6 +1180,7 @@ function renderDatabase() {
   $("db-edit-name").value = sel ? sel.name : "";
   $("db-edit-nim").value = sel ? sel.nim : "";
   $("db-save-btn").disabled = !sel;
+  $("db-scan-btn").disabled = !sel;
   $("db-delete-btn").disabled = !sel;
 }
 
@@ -1093,7 +1228,7 @@ function targetRatioValue(code) {
   return map[code] || null;
 }
 
-function drawMinecraftHud(ctx, W, H) {
+function drawMinecraftHud(ctx, W, H, nowMs) {
   if (!store.settings.showHud || state.pbState !== "closed") return;
   const gui = Assets.images.gui;
   const icons = Assets.images.icons;
@@ -1102,73 +1237,155 @@ function drawMinecraftHud(ctx, W, H) {
   ctx.save();
   ctx.imageSmoothingEnabled = false;
 
-  // Hotbar at bottom center
-  const scale = Math.max(1.5, Math.min(2.6, W / 240));
+  // Exact desktop scale = 2 (364x44px hotbar); scales smoothly down ONLY on narrow mobile <400px
+  const scale = W < 400 ? Math.max(1.2, (W - 16) / 182) : 2;
   const hbW = Math.round(182 * scale);
   const hbH = Math.round(22 * scale);
   const hbX = Math.round((W - hbW) / 2);
   const hbY = H - hbH - 8;
   ctx.drawImage(gui, 0, 0, 182, 22, hbX, hbY, hbW, hbH);
 
-  const slotW = hbW / 9;
   const selSz = Math.round(24 * scale);
-  ctx.drawImage(gui, 0, 22, 24, 24, Math.round(hbX + state.selectedSlot * slotW - scale), Math.round(hbY - scale), selSz, selSz);
+  ctx.drawImage(
+    gui,
+    0,
+    22,
+    24,
+    24,
+    Math.round(hbX + state.selectedSlot * 20 * scale - scale),
+    Math.round(hbY - scale),
+    selSz,
+    selSz
+  );
 
-  // XP bar directly above hotbar
+  // XP bar directly above hotbar + bright green XP level number (matches ui/hud.py)
   const xpH = Math.round(5 * scale);
-  const xpY = hbY - xpH - 4;
+  const xpY = hbY - Math.round(6 * scale);
   ctx.drawImage(icons, 0, 64, 182, 5, hbX, xpY, hbW, xpH);
   const living = faceEngine.getLivingTracks();
-  const xpFill = Math.min(1, living.length / 5);
+  const peopleCount = living.length;
+  const knownCount = living.filter((t) => t.isIdentified).length;
+  const unknownCount = Math.max(0, peopleCount - knownCount);
+  const xpFill = Math.min(1, peopleCount / 5);
   if (xpFill > 0) {
     ctx.drawImage(icons, 0, 69, Math.round(182 * xpFill), 5, hbX, xpY, Math.round(hbW * xpFill), xpH);
   }
 
-  // Hearts (FIFO bars stacked upwards) + Armor + Hunger
-  const iconSz = Math.max(11, Math.round(9 * scale * 0.85));
-  const step = Math.max(9, Math.round(iconSz * 0.88));
-  const bars = living.length ? living : [{ health: 20, maxHealth: 20 }];
-  const baseHeartY = xpY - iconSz - 5;
+  ctx.font = `bold ${Math.round(11 * (scale / 2))}px "Minecraft Ten", monospace`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "bottom";
+  const lvlY = xpY - 1;
+  ctx.fillStyle = "#000000";
+  ctx.fillText(String(peopleCount), hbX + hbW / 2 + 1, lvlY + 1);
+  ctx.fillStyle = "#80FF20";
+  ctx.fillText(String(peopleCount), hbX + hbW / 2, lvlY);
+
+  // Status Bars: FIFO Multi-Player Hearts + Armor above top Hearts + Hunger (exact ui/hud.py math)
+  const iconScale = 1.8 * (scale / 2);
+  const iconSz = Math.max(10, Math.round(9 * iconScale));
+  const iconStep = Math.max(8, Math.round(8 * iconScale));
+  const rowStep = iconSz + 3;
+  const bars = living.length ? living : [{ trackId: 0, displayName: "", health: 20, maxHealth: 20, lastDamageMs: 0 }];
+  const baseHeartY = xpY - iconSz - 3;
+  const hungerX = hbX + hbW - 10 * iconStep - Math.round(iconScale);
+
+  // 1. Armor Bar (shown when at least 1 player is detected, sits cleanly above highest FIFO heart bar)
+  if (peopleCount > 0) {
+    const armorY = baseHeartY - bars.length * rowStep;
+    for (let i = 0; i < 10; i++) {
+      const ax = hbX + i * iconStep;
+      ctx.drawImage(icons, 16, 9, 9, 9, ax, armorY, iconSz, iconSz);
+      ctx.drawImage(icons, 34, 9, 9, 9, ax, armorY, iconSz, iconSz);
+    }
+  }
+
+  // 2. FIFO Health Bars (index 0 = first entered -> bottom bar; index 1+ stacked upward + hurt/low-HP flash)
+  const flashOn = Math.floor(nowMs / 180) % 2 === 0;
+  const multiBars = bars.length >= 2;
+  const barRightX = hbX + 10 * iconStep + 4;
 
   bars.forEach((tr, bIdx) => {
-    const hy = baseHeartY - bIdx * (iconSz + 3);
+    const hy = baseHeartY - bIdx * rowStep;
+    const hp = Math.max(0, Math.min(20, Math.round(tr.health)));
+    const recentlyHurt = tr.lastDamageMs > 0 && nowMs - tr.lastDamageMs < 650;
+    const isFlash = flashOn && (recentlyHurt || (hp > 0 && hp < 6));
+    const bgU = isFlash ? 25 : 16;
+    const fullU = isFlash ? 70 : 52;
+    const halfU = isFlash ? 79 : 61;
+
     for (let i = 0; i < 10; i++) {
-      const hx = hbX + i * step;
-      ctx.drawImage(icons, 16, 0, 9, 9, hx, hy, iconSz, iconSz);
+      const hx = hbX + i * iconStep;
+      ctx.drawImage(icons, bgU, 0, 9, 9, hx, hy, iconSz, iconSz);
       const hpNeed = (i + 1) * 2;
-      if (tr.health >= hpNeed) ctx.drawImage(icons, 52, 0, 9, 9, hx, hy, iconSz, iconSz);
-      else if (tr.health === hpNeed - 1) ctx.drawImage(icons, 61, 0, 9, 9, hx, hy, iconSz, iconSz);
+      if (hp >= hpNeed) ctx.drawImage(icons, fullU, 0, 9, 9, hx, hy, iconSz, iconSz);
+      else if (hp === hpNeed - 1) ctx.drawImage(icons, halfU, 0, 9, 9, hx, hy, iconSz, iconSz);
+    }
+
+    if (multiBars) {
+      ctx.font = `bold 9px "Minecraft Ten", monospace`;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      const pname = tr.displayName && tr.displayName !== "???" ? tr.displayName : `P${bIdx + 1}`;
+      const tagTxt = bIdx === 0 ? `#1` : `#${bIdx + 1} ${pname}`;
+      ctx.fillStyle = "#1E1E1E";
+      ctx.fillText(tagTxt, barRightX + 1, hy + iconSz / 2 + 1);
+      ctx.fillStyle = "#EBEBEB";
+      ctx.fillText(tagTxt, barRightX, hy + iconSz / 2);
     }
   });
 
-  // Hunger on right side
+  // 3. Hunger Bar (right side)
   for (let i = 0; i < 10; i++) {
-    const hx = hbX + hbW - iconSz - i * step;
+    const hx = hungerX + i * iconStep;
     ctx.drawImage(icons, 16, 27, 9, 9, hx, baseHeartY, iconSz, iconSz);
     ctx.drawImage(icons, 52, 27, 9, 9, hx, baseHeartY, iconSz, iconSz);
   }
 
-  // MineFace Server Scoreboard (top-right)
+  // 4. MineFace Server Scoreboard (vertically centered right edge — exact ui/hud.py layout!)
   if (store.settings.showScoreboard && W >= 380) {
-    const sbW = 148;
-    const sbH = 88;
-    const sbX = W - sbW - 10;
-    const sbY = 52;
-    ctx.fillStyle = "rgba(0,0,0,0.45)";
+    const isSmall = W < 700 || H < 500;
+    const sbW = isSmall ? 160 : 215;
+    const sbH = isSmall ? 90 : 105;
+    const sbX = W - sbW - 8;
+    const sbY = Math.round((H - sbH) / 2);
+
+    ctx.fillStyle = "rgba(0,0,0,0.51)";
     ctx.fillRect(sbX, sbY, sbW, sbH);
-    ctx.fillStyle = "rgba(0,0,0,0.62)";
-    ctx.fillRect(sbX, sbY, sbW, 20);
-    ctx.font = `bold 11px "Minecraft Ten", monospace`;
+
+    ctx.font = `bold ${isSmall ? 10 : 12}px "Minecraft Ten", monospace`;
     ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.fillStyle = "#3C3C14";
+    ctx.fillText("MineFace Server", sbX + sbW / 2 + 1, sbY + 6);
     ctx.fillStyle = "#FFFF55";
-    ctx.fillText("MINEFACE SERVER", sbX + sbW / 2, sbY + 14);
-    ctx.textAlign = "left";
-    ctx.font = `10px "Minecraft Ten", monospace`;
-    ctx.fillStyle = "#FFFFFF";
-    ctx.fillText(`Online: ${living.length}`, sbX + 8, sbY + 38);
-    ctx.fillText(`Saved: ${store.listPlayers().length}`, sbX + 8, sbY + 56);
-    ctx.fillStyle = "#55FF55";
-    ctx.fillText(`Auto: ${store.settings.autoPresent ? "ON" : "OFF"}`, sbX + 8, sbY + 74);
+    ctx.fillText("MineFace Server", sbX + sbW / 2, sbY + 5);
+
+    ctx.fillStyle = "rgba(255,255,255,0.24)";
+    ctx.fillRect(sbX + 4, sbY + 21, sbW - 8, 1);
+
+    const statusText = peopleCount > 0 ? "Active" : "Searching...";
+    const statusColor = peopleCount > 0 ? "#55FF55" : "#FFFF55";
+    const lines = [
+      ["Status:", statusText, statusColor],
+      ["ONLINE:", String(knownCount), "#55FF55"],
+      ["UNKNOWN:", String(unknownCount), unknownCount > 0 ? "#FF5555" : "#AAAAAA"],
+    ];
+
+    ctx.font = `${isSmall ? 9 : 11}px "Minecraft Ten", monospace`;
+    const leftW = isSmall ? 58 : 72;
+    const lineH = isSmall ? 17 : 20;
+    let yCur = sbY + 28;
+    lines.forEach(([lbl, val, col], idx) => {
+      ctx.textAlign = "left";
+      ctx.fillStyle = "#DCDCDC";
+      ctx.fillText(lbl, sbX + 7, yCur);
+      ctx.fillStyle = col;
+      ctx.fillText(val, sbX + 7 + leftW, yCur);
+      ctx.textAlign = "right";
+      ctx.fillStyle = "#FF5555";
+      ctx.fillText(String(3 - idx), sbX + sbW - 7, yCur);
+      yCur += lineH;
+    });
   }
 
   ctx.restore();
@@ -1202,11 +1419,6 @@ function renderLoop(nowMs) {
     }
     wctx.save();
     wctx.setTransform(1, 0, 0, 1, 0, 0);
-    if (s.autoBrightness && state.brightBoost > 0.02) {
-      wctx.filter = `brightness(${(1 + state.brightBoost * 0.75).toFixed(2)})`;
-    } else {
-      wctx.filter = "none";
-    }
     if (s.mirror) {
       wctx.translate(vw, 0);
       wctx.scale(-1, 1);
@@ -1214,12 +1426,22 @@ function renderLoop(nowMs) {
     wctx.drawImage(video, 0, 0, vw, vh);
     wctx.restore();
 
-    // Sample ambient light every 10 frames
+    // Fast GPU-friendly brightness boost (no slow ctx.filter!)
+    if (s.autoBrightness && state.brightBoost > 0.03) {
+      wctx.save();
+      wctx.globalCompositeOperation = "screen";
+      wctx.fillStyle = `rgba(255,255,255,${Math.min(0.45, state.brightBoost * 0.42).toFixed(2)})`;
+      wctx.fillRect(0, 0, vw, vh);
+      wctx.restore();
+    }
+
+    // Ultra-fast ambient light sampling via tiny 32x18 canvas every 18 frames (<0.05ms, ZERO GPU stall!)
     frameTick += 1;
-    if (frameTick % 10 === 1) {
-      const sample = wctx.getImageData(0, 0, vw, vh).data;
+    if (frameTick % 18 === 1) {
+      lumaCtx.drawImage(video, 0, 0, 32, 18);
+      const sample = lumaCtx.getImageData(0, 0, 32, 18).data;
       let sum = 0, cnt = 0;
-      for (let i = 0; i < sample.length; i += 64 * 4) {
+      for (let i = 0; i < sample.length; i += 16) {
         sum += sample[i] * 0.299 + sample[i + 1] * 0.587 + sample[i + 2] * 0.114;
         cnt += 1;
       }
@@ -1532,7 +1754,7 @@ function renderLoop(nowMs) {
   sctx.restore();
 
   // 6. Minecraft HUD
-  drawMinecraftHud(sctx, W, H);
+  drawMinecraftHud(sctx, W, H, nowMs);
 }
 
 // ============================================================
@@ -1541,18 +1763,26 @@ function renderLoop(nowMs) {
 
 function paintHudTopIcons() {
   const gui = Assets.images.gui;
-  if (!gui) return;
-  const specs = [
-    ["hud-btn-menu", 200, 64],
-    ["hud-btn-chat", 200, 82],
-    ["hud-btn-emote", 236, 46],
-  ];
-  for (const [id, sx, sy] of specs) {
-    const c = $(id).querySelector("canvas");
-    const ctx = c.getContext("2d");
-    ctx.imageSmoothingEnabled = false;
-    ctx.clearRect(0, 0, 36, 36);
-    ctx.drawImage(gui, sx, sy, 18, 18, 0, 0, 36, 36);
+  if (gui) {
+    const specs = [
+      ["hud-btn-emote", 236, 46],
+      ["hud-btn-chat", 200, 82],
+      ["hud-btn-menu", 200, 64],
+    ];
+    for (const [id, sx, sy] of specs) {
+      const c = $(id)?.querySelector("canvas");
+      if (!c) continue;
+      const ctx = c.getContext("2d");
+      ctx.imageSmoothingEnabled = false;
+      ctx.clearRect(0, 0, 36, 36);
+      ctx.drawImage(gui, sx, sy, 18, 18, 0, 0, 36, 36);
+    }
+  }
+  const dashIco = $("dash-mode-icon");
+  if (dashIco && Assets.urls.icon_player) dashIco.src = Assets.urls.icon_player;
+  const pbTimerIco = $("pb-timer-icon");
+  if (pbTimerIco && Assets.urls.icon_clock) {
+    pbTimerIco.src = state.pbTimerSec > 0 ? Assets.urls.icon_clock : Assets.urls.icon_clock_off;
   }
 }
 
@@ -1616,10 +1846,8 @@ function bindEvents() {
     syncOptionsUI();
   };
   $("opt-mirror").onclick = () => { Sound.playClick(); store.saveSettings({ mirror: !store.settings.mirror }); syncOptionsUI(); };
-  $("opt-ratio").onchange = (e) => { store.saveSettings({ aspectRatio: e.target.value }); };
   $("opt-manual-flash").onclick = () => { Sound.playClick(); store.saveSettings({ manualFlash: !store.settings.manualFlash }); syncOptionsUI(); };
   $("opt-auto-flash").onclick = () => { Sound.playClick(); store.saveSettings({ autoFlash: !store.settings.autoFlash }); syncOptionsUI(); };
-  $("opt-flash-color").onchange = (e) => { store.saveSettings({ flashColor: e.target.value }); };
   $("opt-flash-strength").oninput = (e) => { store.saveSettings({ flashStrength: Number(e.target.value) }); syncOptionsUI(); };
   $("opt-auto-bright").onclick = () => { Sound.playClick(); store.saveSettings({ autoBrightness: !store.settings.autoBrightness }); syncOptionsUI(); };
   $("opt-bright-level").oninput = (e) => { store.saveSettings({ brightnessLevel: Number(e.target.value) }); syncOptionsUI(); };
@@ -1747,23 +1975,8 @@ function bindEvents() {
     Sound.playClick();
     const order = [0, 3, 5, 10];
     state.pbTimerSec = order[(order.indexOf(state.pbTimerSec) + 1) % order.length];
-    $("pb-timer").value = String(state.pbTimerSec);
+    dd.pbTimer?.setValue(String(state.pbTimerSec), true);
     syncPhotoboothFromSettings();
-  };
-  $("pb-timer").onchange = (e) => { state.pbTimerSec = Number(e.target.value); syncPhotoboothFromSettings(); };
-  $("pb-layout").onchange = () => syncPhotoboothFromSettings();
-  $("pb-frame").onchange = () => syncPhotoboothFromSettings();
-  $("pb-border").onchange = () => syncPhotoboothFromSettings();
-  $("pb-filter").onchange = (e) => { state.activeFilter = e.target.value; };
-  $("pb-flash").onchange = (e) => {
-    const k = e.target.value;
-    state.pbUserFlashOverride = k;
-    if (k !== "off") {
-      store.saveSettings({ flashColor: k, manualFlash: true });
-    } else {
-      store.saveSettings({ manualFlash: false });
-      state.pbFlashOverride = 0;
-    }
   };
   $("pb-autosave").onclick = () => {
     Sound.playClick();
@@ -1780,16 +1993,12 @@ function bindEvents() {
   $("pb-done-btn").onclick = () => { Sound.playClick(); hideAllOverlays(); };
 
   // Live Layout
-  $("ll-filter").onchange = (e) => { state.activeFilter = e.target.value; };
-  $("ll-layout").onchange = (e) => { state.liveLayout = e.target.value; };
-  $("ll-frame").onchange = (e) => { state.liveFrame = e.target.value; };
-  $("ll-border").onchange = (e) => { state.liveBorder = e.target.value; };
   $("ll-reset").onclick = () => {
     Sound.playClick();
     state.activeFilter = "none";
     state.liveLayout = "off";
-    $("ll-filter").value = "none";
-    $("ll-layout").value = "off";
+    dd.llFilter?.setValue("none", true);
+    dd.llLayout?.setValue("off", true);
   };
   $("ll-done").onclick = () => { Sound.playClick(); hideAllOverlays(); };
 
@@ -1819,20 +2028,25 @@ function bindEvents() {
       $("reg-status").classList.remove("hidden");
       return;
     }
-    if (store.listPlayers().some((p) => p.nim === nim)) {
-      Sound.playDeny();
-      nimEl.classList.add("invalid");
-      nimEl.focus();
-      $("reg-status").textContent = `NIM '${nim}' is already registered.`;
-      $("reg-status").className = "mc-notice err";
-      $("reg-status").classList.remove("hidden");
-      return;
+    if (!regTargetPlayerId) {
+      const existing = store.listPlayers().find((p) => p.nim === nim);
+      if (existing && Array.isArray(existing.descriptors) && existing.descriptors.length > 0) {
+        Sound.playDeny();
+        nimEl.classList.add("invalid");
+        nimEl.focus();
+        $("reg-status").textContent = `NIM '${nim}' is already registered.`;
+        $("reg-status").className = "mc-notice err";
+        $("reg-status").classList.remove("hidden");
+        return;
+      }
+      if (existing) regTargetPlayerId = existing.player_id;
     }
     Sound.playClick();
     if (!faceEngine.ready) {
-      // Allow manual registration even if CDN face model is still loading or offline
       try {
-        const player = store.createPlayer(name, nim, []);
+        const player = regTargetPlayerId
+          ? store.getPlayer(regTargetPlayerId)
+          : store.createPlayer(name, nim, []);
         Sound.playLevelup();
         addChatMessage(`Registered ${player.name} (${player.player_id})`, "#55FF55");
         hideAllOverlays();
@@ -1844,7 +2058,7 @@ function bindEvents() {
       }
       return;
     }
-    faceEngine.startRegistration(name, nim);
+    faceEngine.startRegistration(name, nim, regTargetPlayerId);
   };
   $("reg-save").onclick = () => {
     const res = faceEngine.finalizeRegistration();
@@ -1877,6 +2091,13 @@ function bindEvents() {
       $("db-feedback").className = "mc-notice err";
       $("db-feedback").classList.remove("hidden");
     }
+  };
+  $("db-scan-btn").onclick = () => {
+    if (!state.dbSelectedId) return;
+    const p = store.getPlayer(state.dbSelectedId);
+    if (!p) return;
+    Sound.playClick();
+    openRegister(p);
   };
   $("db-delete-btn").onclick = () => {
     if (!state.dbSelectedId) return;
@@ -1986,6 +2207,10 @@ function bindEvents() {
     const typing = activeEl && ["INPUT", "TEXTAREA"].includes(activeEl.tagName) && activeEl.type !== "range";
 
     if (e.key === "Escape") {
+      if (isAnyDropdownOpen()) {
+        closeAllDropdowns();
+        return;
+      }
       if (!$("calendar-dialog").classList.contains("hidden")) {
         closeCalendarDialog();
         return;
@@ -2011,7 +2236,7 @@ function bindEvents() {
     }
 
     // 4-way arrow navigation inside any open modal dialog (sequential left -> right -> next row left)
-    if (anyModalVisible() && !typing && ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(e.key)) {
+    if (anyModalVisible() && !typing && !isAnyDropdownOpen() && ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(e.key)) {
       if (activeEl?.tagName === "SELECT") return; // Let native select handle its own keys
       if (activeEl?.type === "range" && (e.key === "ArrowLeft" || e.key === "ArrowRight")) return;
       const openOverlay = OVERLAY_IDS.map((id) => $(id)).find((el) => !el.classList.contains("hidden"));
@@ -2065,18 +2290,18 @@ function bindEvents() {
 
 async function main() {
   Sound.setMuted(store.settings.soundMuted);
-  populateOptionSelects();
-  populatePhotoboothSelects();
   bindEvents();
   syncHudVisibility();
   runIntroSplash();
   requestAnimationFrame(renderLoop);
 
   await Assets.loadAll();
+  populateOptionSelects();
+  populatePhotoboothSelects();
   paintHudTopIcons();
   await bootWebcam();
-  // Lazy-load browser face recognition models in background (never blocks camera/UI)
-  faceEngine.init();
+  // Defer browser face model load slightly so splash intro & initial camera stay 60 FPS
+  setTimeout(() => faceEngine.init(), 350);
 }
 
 main();

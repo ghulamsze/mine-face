@@ -1,12 +1,15 @@
-// Browser-native face detection, 128-D recognition (@vladmandic/face-api via CDN),
-// smooth FIFO multi-face tracker & Minecraft natural self-heal regeneration.
+// Browser-native face detection & 128-D recognition (@vladmandic/face-api via CDN),
+// SCRFD-tight bbox normalization (fixes oversized web filters), smooth FIFO tracker & self-heal regen.
 
 const FACE_API_CDN = "https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.esm.js";
 const FACE_MODEL_CDN = "https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model/";
 
 const NATURAL_REGEN_DELAY_MS = 5000;
 const NATURAL_REGEN_INTERVAL_MS = 2000;
-const MATCH_DISTANCE_THRESHOLD = 0.54; // Euclidean threshold for 128-D face descriptors
+const MATCH_DISTANCE_THRESHOLD = 0.54;
+const DETECT_INTERVAL_MS = 155;        // ~6.5 Hz lightweight detection; 60 FPS smooth interpolation
+const RECOG_INTERVAL_UNKNOWN_MS = 2000; // Never spam heavy ResNet-34 back-to-back on main thread
+const RECOG_INTERVAL_KNOWN_MS = 5000;
 
 function iou(a, b) {
   const x1 = Math.max(a[0], b[0]);
@@ -26,6 +29,26 @@ function euclidean(a, b) {
     s += d * d;
   }
   return Math.sqrt(s);
+}
+
+/**
+ * TinyFaceDetector outputs a loose square crop (~35-45% wider/taller than InsightFace SCRFD).
+ * Tighten to SCRFD's anatomical face box so AR helmets, ears, snout, bee & nametags match desktop scale!
+ */
+function tightenFaceBox(x, y, w, h, invScale) {
+  const rawX1 = x * invScale;
+  const rawY1 = y * invScale;
+  const rawW = w * invScale;
+  const rawH = h * invScale;
+  const padX = rawW * 0.13;
+  const padTop = rawH * 0.15;
+  const padBot = rawH * 0.05;
+  return [
+    rawX1 + padX,
+    rawY1 + padTop,
+    rawX1 + rawW - padX,
+    rawY1 + rawH - padBot,
+  ];
 }
 
 export class FaceTrack {
@@ -58,13 +81,13 @@ export class FaceTrack {
     this.missing = 0;
     this.target = [...box];
     for (let i = 0; i < 4; i++) {
-      this.bbox[i] += (this.target[i] - this.bbox[i]) * 0.36;
+      this.bbox[i] += (this.target[i] - this.bbox[i]) * 0.42;
     }
   }
 
   smoothStep() {
     for (let i = 0; i < 4; i++) {
-      this.bbox[i] += (this.target[i] - this.bbox[i]) * 0.25;
+      this.bbox[i] += (this.target[i] - this.bbox[i]) * 0.24;
     }
   }
 
@@ -105,16 +128,20 @@ export class BrowserFaceEngine {
     this.onAutoPresent = onAutoPresent;
     this.faceapi = null;
     this.ready = false;
+    this.recogReady = false;
     this.loading = false;
+    this._recogLoading = false;
     this.error = null;
     this.tracks = [];
     this._nextTrackId = 1;
     this._busy = false;
     this._lastDetectMs = 0;
+    this._lastRecogAttemptMs = 0;
     this._workCanvas = document.createElement("canvas");
-    this._workCtx = this._workCanvas.getContext("2d", { willReadFrequently: true });
+    this._workCtx = this._workCanvas.getContext("2d", { willReadFrequently: false });
+    this._tinyOpts = null;
 
-    // Registration capture session
+    // Registration capture session (supports new player OR attaching face to pre-seeded player)
     this.regSession = null;
   }
 
@@ -124,17 +151,36 @@ export class BrowserFaceEngine {
     try {
       const mod = await import(/* webpackIgnore: true */ FACE_API_CDN);
       this.faceapi = mod;
-      await Promise.all([
-        mod.nets.tinyFaceDetector.loadFromUri(FACE_MODEL_CDN),
-        mod.nets.faceLandmark68TinyNet.loadFromUri(FACE_MODEL_CDN),
-        mod.nets.faceRecognitionNet.loadFromUri(FACE_MODEL_CDN),
-      ]);
+      // Load ultra-fast TinyFaceDetector FIRST (~190 KB) so live filters & tracking start almost instantly
+      await mod.nets.tinyFaceDetector.loadFromUri(FACE_MODEL_CDN);
+      this._tinyOpts = new mod.TinyFaceDetectorOptions({ inputSize: 160, scoreThreshold: 0.42 });
       this.ready = true;
+
+      // Only load heavy recognition weights immediately if players already have 128-D descriptors
+      if (this.store.hasAnyFaceDescriptors()) {
+        this.ensureRecognitionModels();
+      }
     } catch (err) {
       this.error = err?.message || String(err);
       console.warn("[MineFace] Browser face-api unavailable, continuing in camera-only mode:", this.error);
     } finally {
       this.loading = false;
+    }
+  }
+
+  async ensureRecognitionModels() {
+    if (this.recogReady || this._recogLoading || !this.faceapi) return;
+    this._recogLoading = true;
+    try {
+      await Promise.all([
+        this.faceapi.nets.faceLandmark68TinyNet.loadFromUri(FACE_MODEL_CDN),
+        this.faceapi.nets.faceRecognitionNet.loadFromUri(FACE_MODEL_CDN),
+      ]);
+      this.recogReady = true;
+    } catch (err) {
+      console.warn("[MineFace] Recognition models failed to load:", err?.message || err);
+    } finally {
+      this._recogLoading = false;
     }
   }
 
@@ -223,15 +269,17 @@ export class BrowserFaceEngine {
     return null;
   }
 
-  startRegistration(name, nim) {
+  startRegistration(name, nim, targetPlayerId = null) {
+    this.ensureRecognitionModels();
     this.regSession = {
       name: String(name || "").trim(),
       nim: String(nim || "").trim(),
+      targetPlayerId: targetPlayerId || null,
       samples: [],
       target: 5,
       lastSampleMs: 0,
       done: false,
-      status: "Look directly at the camera...",
+      status: this.recogReady ? "Look directly at the camera..." : "Loading face recognition model...",
     };
   }
 
@@ -244,11 +292,16 @@ export class BrowserFaceEngine {
       return { ok: false, error: "Not enough face samples yet." };
     }
     try {
-      const player = this.store.createPlayer(
-        this.regSession.name,
-        this.regSession.nim,
-        this.regSession.samples
-      );
+      let player;
+      if (this.regSession.targetPlayerId) {
+        player = this.store.attachDescriptors(this.regSession.targetPlayerId, this.regSession.samples);
+      } else {
+        player = this.store.createPlayer(
+          this.regSession.name,
+          this.regSession.nim,
+          this.regSession.samples
+        );
+      }
       this.regSession = null;
       return { ok: true, player };
     } catch (err) {
@@ -266,41 +319,55 @@ export class BrowserFaceEngine {
   async detectFromCanvas(sourceCanvas) {
     if (!this.ready || this._busy || !sourceCanvas || sourceCanvas.width < 16) return;
     const now = performance.now();
-    if (now - this._lastDetectMs < 95) return; // ~10.5 Hz background detection keeps 60 FPS silky
+    if (now - this._lastDetectMs < DETECT_INTERVAL_MS) return;
     this._busy = true;
     this._lastDetectMs = now;
 
     try {
-      const targetW = 320;
+      const targetW = 240;
       const scale = targetW / sourceCanvas.width;
-      const targetH = Math.max(160, Math.round(sourceCanvas.height * scale));
+      const targetH = Math.max(120, Math.round(sourceCanvas.height * scale));
       if (this._workCanvas.width !== targetW || this._workCanvas.height !== targetH) {
         this._workCanvas.width = targetW;
         this._workCanvas.height = targetH;
       }
       this._workCtx.drawImage(sourceCanvas, 0, 0, targetW, targetH);
 
-      const opts = new this.faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.45 });
-      const needDesc =
-        this.regSession != null ||
-        (this.store.listPlayers().length > 0 &&
-          (this.tracks.some((t) => !t.isIdentified || now - t.lastRecognizedMs > 2800) || !this.tracks.length));
+      const isReg = this.regSession != null && !this.regSession.done;
+      const hasSavedFaces = this.store.hasAnyFaceDescriptors();
+      if (hasSavedFaces && !this.recogReady) {
+        this.ensureRecognitionModels();
+      }
+
+      let runRecog = false;
+      if (this.recogReady) {
+        if (isReg) {
+          runRecog = now - this.regSession.lastSampleMs >= 260;
+        } else if (hasSavedFaces && this.tracks.length > 0) {
+          const hasUnknown = this.tracks.some((t) => !t.isIdentified);
+          const interval = hasUnknown ? RECOG_INTERVAL_UNKNOWN_MS : RECOG_INTERVAL_KNOWN_MS;
+          if (now - this._lastRecogAttemptMs >= interval) {
+            runRecog = true;
+            this._lastRecogAttemptMs = now;
+          }
+        }
+      }
 
       let dets;
-      if (needDesc) {
+      if (runRecog) {
         dets = await this.faceapi
-          .detectAllFaces(this._workCanvas, opts)
+          .detectAllFaces(this._workCanvas, this._tinyOpts)
           .withFaceLandmarks(true)
           .withFaceDescriptors();
       } else {
-        dets = await this.faceapi.detectAllFaces(this._workCanvas, opts);
+        dets = await this.faceapi.detectAllFaces(this._workCanvas, this._tinyOpts);
       }
 
       const inv = 1 / scale;
       const boxes = dets.map((d) => {
         const b = d.detection ? d.detection.box : d.box;
         return {
-          bbox: [b.x * inv, b.y * inv, (b.x + b.width) * inv, (b.y + b.height) * inv],
+          bbox: tightenFaceBox(b.x, b.y, b.width, b.height, inv),
           descriptor: d.descriptor || null,
         };
       });
@@ -318,7 +385,7 @@ export class BrowserFaceEngine {
     const used = new Set();
     for (const track of this.tracks) {
       let bestIdx = -1;
-      let bestScore = 0.2;
+      let bestScore = 0.18;
       for (let i = 0; i < detections.length; i++) {
         if (used.has(i)) continue;
         const s = iou(track.bbox, detections[i].bbox);
@@ -377,12 +444,16 @@ export class BrowserFaceEngine {
       this.tracks.push(tr);
     }
 
-    this.tracks = this.tracks.filter((t) => t.missing <= 16);
+    this.tracks = this.tracks.filter((t) => t.missing <= 14);
   }
 
   _feedRegistration(detections, now) {
     const reg = this.regSession;
     if (!reg || reg.done) return;
+    if (!this.recogReady) {
+      reg.status = "Loading face recognition model...";
+      return;
+    }
     if (!detections.length) {
       reg.status = "No face detected — center your face";
       return;
@@ -396,7 +467,7 @@ export class BrowserFaceEngine {
       reg.status = "Hold steady while scanning...";
       return;
     }
-    if (now - reg.lastSampleMs < 240) return;
+    if (now - reg.lastSampleMs < 260) return;
     reg.samples.push(det.descriptor);
     reg.lastSampleMs = now;
     reg.status = `Captured ${reg.samples.length} / ${reg.target} samples`;
