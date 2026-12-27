@@ -1,0 +1,15 @@
+# Exclude Python desktop app files from Vercel web deployments
+main.py
+requirements.txt
+*.py
+*.lnk
+*.bat
+app/
+ui/
+core/
+vision/
+database/
+embeddings/
+assets/models/
+*.onnx
+*.fsb
