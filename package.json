@@ -1,0 +1,14 @@
+{
+  "name": "mine-face-web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "MineFace — Minecraft-themed Face Recognition, Daily Attendance & Photobooth Web App",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "node web/build.mjs",
+    "dev": "node web/dev-server.mjs"
+  }
+}
