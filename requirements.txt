@@ -1,0 +1,15 @@
+# MineFace dependencies
+# Target: Python 3.14.x, Windows, CPU inference (see SKILL.md section 3)
+# Install: python -m pip install -r requirements.txt
+
+PySide6==6.11.2
+opencv-python==5.0.0.93
+numpy==2.5.3
+Pillow>=12.0,<13
+insightface==2.0
+onnxruntime==1.30.0
+
+# Notes:
+# - Use only ONE OpenCV package. Do not install opencv-python-headless or opencv-contrib-python alongside.
+# - onnx, scipy, scikit-image, tqdm, requests are pulled in automatically by insightface.
+# - Do not install onnxruntime-gpu (inference is CPU-only).

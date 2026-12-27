@@ -1,0 +1,40 @@
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments & build artifacts
+.venv/
+venv/
+env/
+ENV/
+build/
+dist/
+*.egg-info/
+
+# Local Windows shortcuts & OS/IDE files
+*.lnk
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Runtime outputs, exports & personal local data
+exports/
+database/photobooth/
+database/embeddings/
+database/players.json
+database/attendance.json
+database/settings.json
+database/*.corrupt.*
+logs/
+*.log
+tmp/
+temp/
+
+# Unused legacy assets
+assets/_unused/
